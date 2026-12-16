@@ -5,10 +5,10 @@ test-bearing files, invoked through `../test-pruning/SKILL.md`. It does not run
 inside ordinary implementation, TDD handoffs or task reviews.
 The coordinator owns audit dispatch, snapshots, workflow
 state, and recovery. The implementation worker never dispatches an auditor,
-delegates an audit, or substitutes a self-audit. The Meaningful Assertions
-section in `rules/common/testing.md` is the sole canonical value rule. Retrieve
-its authoritative text as described below and inject it into the auditor prompt
-verbatim; do not duplicate or paraphrase the rule here.
+delegates an audit, or substitutes a self-audit. The installed sibling
+`meaningful-assertions.md` contains the sole canonical Meaningful Assertions
+value rule. Retrieve its authoritative text as described below and inject it
+into the auditor prompt verbatim; do not duplicate or paraphrase the rule here.
 
 ## Resolve and freeze active instruction sources
 
@@ -31,12 +31,17 @@ uncertain applicability blocks dispatch.
   selected packs within active elelem-managed blocks. Do not infer the active
   managed block from an uninstalled checkout.
 
-Freeze each source's identity, applicability, authority, and the complete
-source set before dispatch. Recheck them at dispatch and acceptance. A changed
+Freeze the trigger, helper, resource, each active source's identity,
+applicability, authority, and the complete source set before dispatch. Recheck
+them at dispatch and acceptance, including the raw resource digest. A changed
 source set or identity invalidates affected audit evidence. Older conflicting
 active instructions block weaker removals until the revised rules are
 installed and actually active. Editing a source file alone is not activation.
 A source edit alone is not activation; a new session may be required.
+Record the active trigger's source path, boundaries and identity, the actual
+loaded helper's path and identity, and the resolved resource's path, identity
+and checked raw digest. Preserve the first-read verification evidence and the
+applicable active instruction sources with their authority and provenance.
 
 ## Retrieve the canonical rule
 
@@ -46,34 +51,41 @@ set and current harness instruction context. The skill and active rule may be
 installed in different user or project scopes. Select the source using active
 rule applicability, configured instruction globs and Claude fallback status,
 together with harness precedence. Verify the selected source identity and
-active status against frozen inputs. Do not infer the canonical rule source
-from adjacency to this helper or a guessed path. Do not guess a path or fall
-back to an uninstalled source. If the active authoritative source, its
-identity, applicability, or precedence is missing, inconsistent, or ambiguous,
-block before dispatch.
+active status against frozen inputs. Do not infer the active rule source from
+adjacency to this helper or a guessed path. Do not guess a path or fall back to
+an uninstalled source. If the active authoritative source, its identity,
+applicability, or precedence is missing, inconsistent, or ambiguous, block
+before dispatch.
 
 For Codex, use the active elelem-managed `AGENTS.md` block and its
 `## rules/common/testing.md` entry, as identified by the current instruction
 context. Do not use a guessed path or the source checkout. Within the exact
 `<!-- elelem:codex:start -->` and `<!-- elelem:codex:end -->` block, locate the
-unique `## rules/common/testing.md` rule entry, then locate its unique
-`## Meaningful Assertions` section. Do not use a similarly named heading
+unique `## rules/common/testing.md` rule entry. Bound it to the next `## rules/`
+entry or the end of the managed block. Do not use a similarly named heading
 elsewhere in `AGENTS.md` or another active instruction file.
 
-From the selected rule entry, copy only the complete Meaningful Assertions
-section verbatim. Its boundaries are the `## Meaningful Assertions` heading
-through the line immediately before the next level-two heading, or before a
-higher-level heading if one comes first. For Codex, first bound the rule entry
-from `## rules/common/testing.md` to the next `## rules/` entry or the end of
-the elelem-managed block, then apply the same section boundaries. Include no
-surrounding rule sections, generated labels, or commentary.
-
 Confirm the harness source, managed-block and rule-entry boundaries where
-applicable, and exactly one matching section before dispatch. If the
-authoritative full section is unavailable, cannot be retrieved, has ambiguous
-or duplicate boundaries, or cannot be copied exactly, block the audit before
-dispatch. Do not fall back to paraphrase, memory, another harness's source, or
-the repository source when Codex's active managed rule is unavailable.
+applicable, and exactly one unique `## Final test pruning` trigger within the
+selected rule. From that heading through the line before the next level-two
+heading, verify the raw SHA-256 is
+`fdfae5c53d187991b9163845297ab2b2749225dfc4b2784f5b80101155a3a231`.
+This identifies the complete active installed trigger authorising this final
+task. A missing, duplicated, similar, stale or mixed legacy trigger blocks.
+Account for all active higher-priority and project rules; an older conflicting
+active value rule blocks rather than weakening precedence.
+
+Use `{{READ_FILE_TOOL}}` to read the whole `meaningful-assertions.md` resource
+relative to the actual loaded helper, not the working directory or a checkout.
+On first read verify the raw bytes and SHA-256 digest
+`809ce254c1db1ee00979d1287299c71b0cb8b69dc7993343c0066e66bfb5daf2`.
+Confirm the whole file is exactly the complete Meaningful Assertions section
+with no wrapper. Missing raw-byte verification capability, missing file, wrong
+hash, ambiguous helper identity or inconsistent input must block. There is no
+checkout or memory fallback. Preserve the verified bytes and identity for the
+auditor, deliver only the complete Meaningful Assertions section verbatim, and
+revalidate the trigger, helper, resource digest and complete active instruction
+source identities at dispatch and acceptance. Do not use a decoy source.
 
 ## Scope and entry conditions
 
@@ -225,6 +237,12 @@ Archived removed-source reassessments are separate from current-live cases.
 Always require the exact preserved source and surrounding context,
 pre-removal snapshot identities, and actual prior check and discovery evidence,
 including commands, outputs, exit status, and discovery counts. Establish the
+original active trigger, loaded helper and resolved resource paths and
+identities, the checked raw digest and its verification evidence, and the
+original applicable instruction source set and authority. Preserve these as
+original removal provenance, separate from the current audit's inputs. Missing
+or inconsistent provenance blocks reassessment; do not replace it with current
+sources or infer it from memory. Establish the
 original runner and whether historical trace evidence was applicable. Require
 prior trace-to-case evidence when the original runner was indirect; when the
 original runner was direct, the prior check and discovery evidence is sufficient
@@ -261,15 +279,18 @@ decision inventory and evidence even when no removal or merge is applied.
 Before assigning any removal or merge, the coordinator records in `workflow.md`
 the exact source test or case, its path and surrounding context, the auditor's
 decision evidence, and a scoped recovery patch or snapshot. For removal, record
-the source and decision evidence. If the criterion requires no survivor,
-explicitly record `no survivor required`. Record survivor identity and evidence
-only when the decision criterion requires it. For a duplicate `REMOVE`, record
-the retained survivor and evidence that it detects the shared defect. For a
-`MERGE`, record the current-audit `KEEP` survivor, added assertion, production
-line, reachable path, and failure reason. Preserve both source and survivor
-context for a merge. Record expected per-file and total discovery-count
-changes. If exact source or safe recovery material cannot be preserved, do not
-apply the change.
+the source and decision evidence, including the active trigger, actual loaded
+helper and resolved resource paths and identities, the checked raw digest and
+verification evidence, and applicable instruction sources and authority.
+Preserve this provenance for later archived-source reassessment. If the
+criterion requires no survivor, explicitly record `no survivor required`.
+Record survivor identity and evidence only when the decision criterion requires
+it. For a duplicate `REMOVE`, record the retained survivor and evidence that it
+detects the shared defect. For a `MERGE`, record the current-audit `KEEP`
+survivor, added assertion, production line, reachable path, and failure reason.
+Preserve both source and survivor context for a merge. Record expected per-file
+and total discovery-count changes. If exact source or safe recovery material
+cannot be preserved, do not apply the change.
 
 Give the assigned application worker a separate bounded brief: exact permitted
 test paths, audited decisions and source context, survivor requirements,
@@ -444,6 +465,13 @@ missing context from session history.
     Active harness, complete instruction source set, identities,
     applicability, and authority frozen for this audit:
     [FROZEN_ACTIVE_INSTRUCTION_SOURCES_AND_IDENTITIES]
+    Active trigger source path, boundaries and identity:
+    [ACTIVE_TRIGGER_IDENTITY]
+    Actual loaded helper path and identity:
+    [LOADED_HELPER_IDENTITY]
+    Resolved resource path, identity, checked raw digest and first-read
+    verification evidence:
+    [RESOLVED_RESOURCE_IDENTITY_AND_RAW_DIGEST]
     Applicable higher-priority testing instructions in authority order,
     verbatim, with source identities and applicability, or `none` only when the
     complete active higher-priority set is established empty:
@@ -468,6 +496,10 @@ missing context from session history.
     [ARCHIVED_REMOVED_SOURCE_AND_CONTEXT]
     Archived pre-removal snapshot identities:
     [ARCHIVED_PRE_REMOVAL_SNAPSHOT_IDENTITIES]
+    Original active trigger, loaded helper and resolved resource paths and
+    identities, checked raw digest and verification evidence, and original
+    applicable instruction sources and authority:
+    [ARCHIVED_INSTRUCTION_PROVENANCE]
     Archived actual prior checks and discovery evidence, including commands,
     outputs, exit status, discovery counts, and source identities:
     [ARCHIVED_PRIOR_CHECKS_AND_DISCOVERY_EVIDENCE]
@@ -526,6 +558,10 @@ missing context from session history.
     trace. For every archived source require its exact preserved source and
     context, pre-removal snapshot identities, and actual prior check and
     discovery evidence, including commands, outputs, exit status, and counts.
+    Require the archived original active trigger, loaded helper and resolved
+    resource identities, checked raw digest and verification evidence, and
+    original applicable instruction sources and authority. Never substitute
+    current provenance for missing original evidence.
     Establish the original runner and whether a trace was applicable. Require
     historical trace-to-case evidence for an indirect original runner; for a
     direct original runner, prior check and discovery evidence is sufficient

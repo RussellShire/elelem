@@ -4,7 +4,9 @@ set -euo pipefail
 E="${1:?evidence directory is required}"
 SOURCE_ROOT="${2:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 OUTPUT_ROOT="${3:-$E/T4-measurements}"
-mkdir -p "$OUTPUT_ROOT"
+if [[ "$E" != "--current-pruning" ]]; then
+  mkdir -p "$OUTPUT_ROOT"
+fi
 
 LC_ALL=C PYTHONDONTWRITEBYTECODE=1 python3 - "$E" "$SOURCE_ROOT" "$OUTPUT_ROOT" <<'PY'
 import hashlib
@@ -16,15 +18,6 @@ from pathlib import Path
 
 
 evidence_root, source_root, output_root = map(Path, sys.argv[1:])
-trace_path = evidence_root / "baseline-load-traces.json"
-trace_hash = hashlib.sha256(trace_path.read_bytes()).hexdigest()
-expected_trace_hash = "b9c9cee9354dd1ba7cc7e625d540eb93d3970649c2aa2d2e4cd425deb8f6aaf2"
-if trace_hash != expected_trace_hash:
-    raise SystemExit("baseline load trace identity changed")
-
-baseline_root = evidence_root / "baseline"
-baseline_traces = json.loads(trace_path.read_text())
-baseline_identities = json.loads((evidence_root / "baseline-identities.json").read_text())
 scenario_names = {
     "planning": "Conversational standard Planning",
     "executor": "One-task executor",
@@ -32,7 +25,6 @@ scenario_names = {
     "reviewer_packet": "Standard task reviewer packet",
     "pruning_verification": "Pruning and final verification",
 }
-common_paths = baseline_traces["always_on"]
 word_pattern = re.compile(r"[^ \t\r\n\v\f]+")
 section_pattern = re.compile(r"(?ms)^## Meaningful Assertions\n.*?(?=^## |\Z)")
 source_purposes = {
@@ -58,14 +50,15 @@ source_purposes = {
     "skills/test-driven-development/RULES.md": "TDD failure reasons and required cycle evidence",
     "skills/test-pruning/SKILL.md": "separate final pruning-task trigger and phase boundary",
     "skills/_shared/test-pruning.md": "active-source resolution, audit, application, recovery and pruning evidence",
-    "rules/common/testing.md": "canonical Meaningful Assertions value rule",
+    "rules/common/testing.md": "historical canonical value rule and current final pruning trigger",
+    "skills/_shared/meaningful-assertions.md": "canonical Meaningful Assertions value rule",
 }
 scenario_context = {
     "planning": "Standard Planning after completed Research, with repository context supplied and Atlassian unavailable or disabled; no policy source output is reused.",
     "executor": "One approved scheduled task with implementation, independent task review and task checks; cumulative review, pruning and final verification are accounted separately in scenario 5.",
     "implementer_packet": "Same external task payload excluded; observable Bash changes make TDD method delivery applicable; dispatcher-only routing is excluded unless it was present in the frozen baseline packet.",
     "reviewer_packet": "Same task/change payload excluded; standard independent task review only, with no pruning prerequisite.",
-    "pruning_verification": "Favourable cumulative review supplied, one touched Bash test file, unchanged active testing rule, and no pruning edits.",
+    "pruning_verification": "Favourable cumulative review supplied, one touched Bash test file, unchanged canonical criteria content, and no pruning edits.",
 }
 baseline_supplements = {
     "executor": [{
@@ -152,7 +145,10 @@ def annotate_event(name: str, event: dict[str, object], occurrence: int) -> None
         action = "skill invocation and source load"
     else:
         action = "procedure source read"
-    if path == "skills/_shared/worker-contract.md" and selection == "full file":
+    if path == "skills/_shared/meaningful-assertions.md" and name == "pruning_verification":
+        actor = "coordinator" if occurrence == 0 else "coordinator to independent pruning auditor"
+        action = "whole-resource read" if occurrence == 0 else "verbatim auditor delivery"
+    elif path == "skills/_shared/worker-contract.md" and selection == "full file":
         actor = "coordinator/executor dispatcher" if name == "pruning_verification" else "executor dispatcher"
         action = "read to select applicable role sections"
     elif path == "skills/_shared/worker-contract.md" and name == "executor":
@@ -205,7 +201,11 @@ def annotate_event(name: str, event: dict[str, object], occurrence: int) -> None
     event["actor"] = actor
     event["action"] = action
     event["purpose"] = purpose
-    event["reuse_status"] = "source content is read or delivered in this invocation; no prior source output is reused"
+    event["reuse_status"] = (
+        "reused frozen bytes from the coordinator's whole-resource read"
+        if path == "skills/_shared/meaningful-assertions.md" and action == "verbatim auditor delivery"
+        else "source content is read or delivered in this invocation; no prior source output is reused"
+    )
 
 
 def annotate_events(name: str, events: list[dict[str, object]]) -> list[dict[str, object]]:
@@ -302,7 +302,8 @@ final_sources = {
         ("skills/_shared/worker-contract.md", "full"),
         ("skills/_shared/worker-contract.md#All workers", "section"),
         ("skills/_shared/worker-contract.md#Read-only workers", "section"),
-        ("rules/common/testing.md#Meaningful Assertions", "section"),
+        ("skills/_shared/meaningful-assertions.md", "full"),
+        ("skills/_shared/meaningful-assertions.md", "reuse"),
     ],
 }
 
@@ -313,10 +314,42 @@ def final_events(name: str) -> list[dict[str, object]]:
         if selection == "full":
             relative = source
             events.append(full_event(source_root, relative, "mandatory read or delivery"))
+        elif selection == "reuse":
+            frozen = next(event for event in reversed(events) if event["source"] == source and event["selection"] == "full file")
+            events.append(frozen.copy())
         else:
             relative, heading = source.split("#", 1)
             events.append(section_event(source_root, relative, heading, "source-derived role delivery"))
     return annotate_events(name, events)
+
+
+if str(evidence_root) == "--current-pruning":
+    events = final_events("pruning_verification")
+    eager_text = (source_root / "rules/common/testing.md").read_text()
+    criteria = next(event for event in events if event["action"] == "whole-resource read")
+    eager_rules = [path.read_text() for path in (source_root / "rules/common").glob("*.md")]
+    criteria_marker = "Classify each test or parameterised case as scaffolding,"
+    print(json.dumps({
+        "events": [{key: value for key, value in event.items() if key != "text"} for event in events],
+        "eager_words": len(words(eager_text)),
+        "eager_criteria_present": any(str(criteria["text"]) in text or criteria_marker in text or "## Meaningful Assertions\n" in text for text in eager_rules),
+        "other_events": {
+            name: [{key: value for key, value in event.items() if key != "text"} for event in final_events(name)]
+            for name in scenario_names if name != "pruning_verification"
+        },
+    }))
+    raise SystemExit(0)
+
+trace_path = evidence_root / "baseline-load-traces.json"
+trace_hash = hashlib.sha256(trace_path.read_bytes()).hexdigest()
+expected_trace_hash = "b9c9cee9354dd1ba7cc7e625d540eb93d3970649c2aa2d2e4cd425deb8f6aaf2"
+if trace_hash != expected_trace_hash:
+    raise SystemExit("baseline load trace identity changed")
+
+baseline_root = evidence_root / "baseline"
+baseline_traces = json.loads(trace_path.read_text())
+baseline_identities = json.loads((evidence_root / "baseline-identities.json").read_text())
+common_paths = baseline_traces["always_on"]
 
 
 def assert_pruning_review_purpose(root: Path, version: str) -> None:
@@ -465,7 +498,7 @@ for relative in common_paths:
     final_common.append({"path": relative, "sha256": final_hash, "words": len(words(final_content.decode("utf-8")))})
 
 baseline_section = section_event(baseline_root, "rules/common/testing.md", "Meaningful Assertions", "canonical section")
-final_section = section_event(source_root, "rules/common/testing.md", "Meaningful Assertions", "canonical section")
+final_section = full_event(source_root, "skills/_shared/meaningful-assertions.md", "canonical section")
 if baseline_section["text"].encode() != final_section["text"].encode():
     raise SystemExit("canonical Meaningful Assertions section changed")
 
@@ -516,7 +549,8 @@ result = {
         "final_sha256": hashlib.sha256(final_section["text"].encode()).hexdigest(),
         "baseline_bytes": len(baseline_section["text"].encode()),
         "final_bytes": len(final_section["text"].encode()),
-        "section": "rules/common/testing.md: ## Meaningful Assertions through the next level-two heading or end of file",
+        "baseline_section": "rules/common/testing.md: ## Meaningful Assertions through the next level-two heading or end of file",
+        "final_section": "skills/_shared/meaningful-assertions.md: complete file",
     },
     "scenarios": scenarios,
 }

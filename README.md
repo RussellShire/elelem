@@ -425,11 +425,14 @@ reverted edits and renames. Once all writers stop, build one live inventory
 across that union, including every older test and independent parameterised
 case. Resolve renames to live destinations; missing or unexplained deleted
 paths block. A broad HEAD diff cannot replace history or include unrelated user
-work. The independent auditor receives
-the complete canonical Meaningful Assertions rule and applicable project test
-rules from the complete active instruction sources for Claude Code, OpenCode,
-or Codex. Source identities and applicability are frozen and rechecked; an
-uncertain or conflicting active source blocks weaker removal decisions.
+work. The coordinator verifies the active testing trigger and reads the
+canonical Meaningful Assertions criteria on demand from the loaded helper's
+installed sibling `skills/_shared/meaningful-assertions.md`, checking its raw
+digest before delivering it verbatim to the independent auditor. Applicable
+project test rules come from complete active instruction sources for Claude
+Code, OpenCode, or Codex. Source identities and applicability are frozen and
+rechecked; an uncertain or conflicting active source blocks weaker removal
+decisions.
 
 The audit classifies scaffolding, implementation-detail, duplicate, and
 timing-dependent cases, then returns `KEEP`, `REMOVE`, or `MERGE`. Under the

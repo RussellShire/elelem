@@ -685,7 +685,7 @@ Earlier unrelated runtime waivers remain unchanged.
 
 These scenarios are manual and unexecuted. Static source checks and packaging
 checks do not establish live compliance or installed activation. The canonical
-case boundary is defined in `rules/common/testing.md` under Meaningful Assertions.
+case boundary is defined in the installed sibling `meaningful-assertions.md`.
 This Markdown acceptance documentation is not executable and does not contribute
 to live test-pruning discovery.
 

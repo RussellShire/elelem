@@ -36,6 +36,7 @@ workflow_files=(
   "skills/_shared/subagent-dispatch.md"
   "skills/_shared/wave-readiness.md"
   "skills/_shared/test-pruning.md"
+  "skills/_shared/meaningful-assertions.md"
   "skills/test-pruning/SKILL.md"
   "skills/test-driven-development/SKILL.md"
   "skills/subagent-driven-development/SKILL.md"
@@ -163,7 +164,7 @@ test_codex_installer_copy_and_substitution() {
 test_test_pruning_contract_is_documented() {
   local file token requirement normalized missing=0
   local requirements=(
-    "rules/common/testing.md|Meaningful Assertions"
+    "rules/common/testing.md|Final test pruning"
     "skills/_shared/test-pruning.md|read-only"
     "skills/_shared/test-pruning.md|canonical value rule"
     "skills/_shared/test-pruning.md|discovery-count"
@@ -207,7 +208,7 @@ test_test_pruning_contract_is_documented() {
 }
 
 test_auditor_policy_categories_and_decisions_are_explicit() {
-  local testing_rules="$REPO_ROOT/rules/common/testing.md"
+  local testing_rules="$REPO_ROOT/skills/_shared/meaningful-assertions.md"
   local content requirement pattern missing=0
   content="$(tr '\n' ' ' < "$testing_rules" | tr -s '[:space:]' ' ')"
   local requirements=(
@@ -469,7 +470,7 @@ test_canonical_rule_resolution_uses_verified_active_scope() {
     'active source authority|select the source using active rule applicability.{0,120}harness'
     'frozen identity validation|verify.{0,20}selected source identity.{0,120}frozen inputs'
     'ambiguous authority blocks|If the active authoritative source.{0,160}missing, inconsistent, or ambiguous, block before dispatch'
-    'no adjacency or guessed path|Do not infer the canonical rule source from adjacency to this helper or a guessed path'
+    'no adjacency or guessed path|Do not infer the active rule source from adjacency to this helper or a guessed path'
     'no uninstalled fallback|Do not guess a path or fall back to an uninstalled source'
     'Codex managed block retained|Codex.{0,100}active elelem-managed `AGENTS.md` block'
     'Codex unique testing rule entry|unique `## rules/common/testing.md` rule entry'
@@ -485,6 +486,187 @@ test_canonical_rule_resolution_uses_verified_active_scope() {
   if (( missing == 0 )); then
     _pass "canonical_rule_resolution_uses_verified_active_scope"
   fi
+}
+
+test_on_demand_pruning_authority_contract() {
+  local helper="$REPO_ROOT/skills/_shared/test-pruning.md"
+  local content requirement missing=0
+  content="$(tr '\n' ' ' < "$helper" | tr -s '[:space:]' ' ')"
+  local requirements=(
+    'active trigger|unique .{0,30}Final test pruning'
+    'sibling read|READ_FILE_TOOL.{0,180}relative.{0,100}loaded helper'
+    'raw digest|SHA-256.{0,100}809ce254c1db1ee00979d1287299c71b0cb8b69dc7993343c0066e66bfb5daf2'
+    'first read|first read.{0,160}(digest|hash)'
+    'freeze resource|freeze.{0,160}trigger.{0,100}helper.{0,100}resource'
+    'no checkout fallback|no.{0,100}(checkout|memory).{0,100}fallback'
+    'block missing capability|(missing|unavailable).{0,100}(verification|hash).{0,100}block'
+  )
+  for requirement in "${requirements[@]}"; do
+    if ! grep -Eiq "${requirement#*|}" <<< "$content"; then
+      _fail "on_demand_authority_${requirement%%|*}" 'missing active source or integrity contract'
+      missing=1
+    fi
+  done
+  (( missing != 0 )) || _pass 'on_demand_pruning_authority_contract'
+}
+
+test_installed_on_demand_criteria_sources() {
+  local output
+  output="$(python3 - "$TEST_TMP" "$REPO_ROOT" <<'PY'
+import hashlib
+import shutil
+import sys
+from pathlib import Path
+
+fixtures, root = map(Path, sys.argv[1:])
+pin = "809ce254c1db1ee00979d1287299c71b0cb8b69dc7993343c0066e66bfb5daf2"
+source = root / "skills/_shared/meaningful-assertions.md"
+if not source.is_file():
+    raise SystemExit("criteria source is missing")
+if hashlib.sha256(source.read_bytes()).hexdigest() != pin:
+    raise SystemExit("source digest differs")
+rule = (root / "rules/common/testing.md").read_text()
+if rule.count("## Final test pruning\n") != 1 or "## Meaningful Assertions\n" in rule:
+    raise SystemExit("source trigger is missing, duplicated or mixed")
+trigger_heading = "## Final test pruning\n"
+trigger = rule.split(trigger_heading, 1)[1].split("\n## ", 1)[0]
+trigger_bytes = (trigger_heading + trigger + "\n").encode()
+trigger_pin = "fdfae5c53d187991b9163845297ab2b2749225dfc4b2784f5b80101155a3a231"
+if hashlib.sha256(trigger_bytes).hexdigest() != trigger_pin:
+    raise SystemExit("source trigger digest differs")
+
+def active_rule(harness, directory):
+    path = directory / ("AGENTS.md" if harness == "codex" else "rules/common/testing.md")
+    active = path.read_bytes().splitlines(keepends=True)
+    if harness == "codex":
+        start = b"<!-- elelem:codex:start -->\n"
+        end = b"<!-- elelem:codex:end -->\n"
+        if active.count(start) != 1 or active.count(end) != 1 or active.index(start) >= active.index(end):
+            raise ValueError("managed block")
+        active = active[active.index(start) + 1:active.index(end)]
+        heading = b"## rules/common/testing.md\n"
+        if active.count(heading) != 1:
+            raise ValueError("testing entry")
+        start_index = active.index(heading) + 1
+        end_index = next((index for index in range(start_index, len(active)) if active[index].startswith(b"## rules/")), len(active))
+        active = active[start_index:end_index]
+    return active
+
+def validate(harness, rule_scope, helper_scope):
+    active = active_rule(harness, rule_scope)
+    heading = trigger_heading.encode()
+    if active.count(heading) != 1 or b"## Meaningful Assertions\n" in active:
+        raise ValueError("active trigger")
+    start = active.index(heading)
+    end = next((index for index in range(start + 1, len(active)) if active[index].startswith(b"## ")), len(active))
+    actual = b"".join(active[start:end])
+    if actual != trigger_bytes or hashlib.sha256(actual).hexdigest() != trigger_pin:
+        raise ValueError("active trigger")
+    helper = helper_scope / "skills/_shared/test-pruning.md"
+    resource = helper.with_name("meaningful-assertions.md")
+    if not helper.is_file() or not resource.is_file():
+        raise ValueError("missing sibling")
+    if hashlib.sha256(resource.read_bytes()).hexdigest() != pin:
+        raise ValueError("resource digest")
+
+reads = []
+read_bytes = Path.read_bytes
+
+def record_reads(path):
+    if path.name in ("testing.md", "AGENTS.md", "meaningful-assertions.md"):
+        reads.append(path)
+    return read_bytes(path)
+
+Path.read_bytes = record_reads
+failures = []
+for harness in ("claude", "opencode", "codex"):
+    original = fixtures / harness
+    helper_scope = fixtures / f"independent-{harness}-helper"
+    shutil.copytree(original / "skills", helper_scope / "skills")
+    relative_rule = "AGENTS.md" if harness == "codex" else "rules/common/testing.md"
+    criteria_path = helper_scope / "skills/_shared/meaningful-assertions.md"
+    reads.clear()
+    validate(harness, original, helper_scope)
+    if reads != [original / relative_rule, criteria_path]:
+        failures.append(f"{harness} control: expected active rule read before one criteria read, got {reads}")
+    print(f"{harness}_active_trigger_and_installed_sibling_control")
+    mutations = [
+        ("missing", "missing sibling"),
+        ("decision", "resource digest"),
+        ("mixed", "active trigger"),
+        ("duplicate", "active trigger"),
+        ("stale", "active trigger"),
+        ("crlf", "active trigger"),
+        ("similar-heading", "active trigger"),
+    ]
+    if harness == "codex":
+        mutations.append(("in-block-decoy", "active trigger"))
+    for mutation, expected in mutations:
+        directory = fixtures / f"pruning-{harness}-{mutation}"
+        isolated_rule = directory / "active"
+        isolated_helper = directory / "helper"
+        shutil.copytree(helper_scope, isolated_helper)
+        active_path = isolated_rule / relative_rule
+        active_path.parent.mkdir(parents=True)
+        shutil.copy2(original / relative_rule, active_path)
+        resource = isolated_helper / "skills/_shared/meaningful-assertions.md"
+        if mutation == "missing":
+            resource.unlink()
+            decoy = directory / "checkout/skills/_shared/meaningful-assertions.md"
+            decoy.parent.mkdir(parents=True)
+            shutil.copy2(source, decoy)
+        elif mutation == "decision":
+            content = resource.read_bytes()
+            altered = content.replace(b"Otherwise KEEP.", b"Otherwise DROP.", 1)
+            if len(content) != len(altered) or content == altered or not altered.endswith(b"\n\n") or not altered.startswith(b"## Meaningful Assertions\n"):
+                raise SystemExit("same-length mutation did not preserve structure")
+            resource.write_bytes(altered)
+        elif mutation == "crlf":
+            content = active_path.read_bytes()
+            raw_trigger = (trigger_heading + trigger).encode()
+            active_path.write_bytes(content.replace(raw_trigger, raw_trigger.replace(b"\n", b"\r\n"), 1))
+        elif mutation == "in-block-decoy":
+            content = active_path.read_bytes()
+            if content.count(trigger_bytes) != 1:
+                raise SystemExit("decoy fixture does not have one trigger")
+            lines = content.replace(trigger_bytes, b"", 1).splitlines(keepends=True)
+            rule_start = lines.index(b"## rules/common/testing.md\n") + 1
+            boundary = next(index for index in range(rule_start, len(lines)) if lines[index].startswith(b"## rules/") or lines[index] == b"<!-- elelem:codex:end -->\n")
+            lines[boundary:boundary] = [b"## rules/elelem-language-packs.md\n", trigger_bytes]
+            active_path.write_bytes(b"".join(lines))
+        else:
+            content = active_path.read_text()
+            if mutation == "mixed":
+                content = content.replace(trigger_heading, "## Meaningful Assertions\nlegacy\n\n" + trigger_heading, 1)
+            elif mutation == "duplicate":
+                content = content.replace(trigger_heading, trigger_heading + trigger + "\n" + trigger_heading, 1)
+            elif mutation == "similar-heading":
+                content = content.replace(trigger_heading, "### Final test pruning\n", 1)
+            else:
+                content = content.replace(trigger_heading + trigger, trigger_heading + trigger.replace("cumulative final reviewer", "earlier task reviewer"), 1)
+            active_path.write_text(content)
+        try:
+            reads.clear()
+            validate(harness, isolated_rule, isolated_helper)
+        except ValueError as error:
+            if str(error) != expected:
+                raise SystemExit(f"{harness} {mutation}: wrong rejection {error}")
+            if expected == "active trigger" and reads != [active_path]:
+                failures.append(f"{harness} {mutation}: expected zero criteria reads, got {reads}")
+        else:
+            failures.append(f"{harness} {mutation}: mutation accepted")
+            continue
+        print(f"{harness}_rejects_{mutation}")
+if failures:
+    raise SystemExit("\n".join(failures))
+PY
+)" || {
+    _fail 'installed_on_demand_criteria_sources' "$output"
+    return
+  }
+  while IFS= read -r output; do
+    _pass "installed_on_demand_${output}"
+  done <<< "$output"
 }
 
 test_auditor_contract_is_wired_to_workers_reviewers_docs_and_scenarios() {
@@ -640,7 +822,7 @@ test_final_pruning_runs_once_after_cumulative_reviewer_pass() {
     'TDD handoff|skills/test-driven-development/SKILL.md|not a whole-file test/case inventory'
     'task history state|skills/_shared/workflow-artifacts.md|touched-path history.*reverted edits.*rename mappings'
     'brief history|skills/_shared/task-briefs.md|changed paths and rename mappings'
-    'canonical timing|rules/common/testing.md|separate final task after cumulative final reviewer.*PASS'
+    'canonical timing|rules/common/testing.md|separate final task after (the )?cumulative final reviewer.*PASS'
     'workflow timing|rules/common/workflow.md|final test-pruning task.*final verification'
     'skill timing|rules/common/skills-policy.md|test pruning.*cumulative reviewer.*PASS'
   )
@@ -758,8 +940,8 @@ test_auditor_rule_source_is_harness_aware_and_bounded() {
   content="$(tr '\n' ' ' < "$helper")"
   local requirements=(
     'exact section|only.{0,100}Meaningful Assertions section.{0,100}verbatim'
-    'section boundary|next level-two heading'
-    'unavailable authority|authoritative.{0,160}(unavailable|cannot be retrieved)'
+    'resource identity|raw bytes and SHA-256 digest'
+    'unavailable authority|missing.{0,120}(verification capability|file).{0,120}block'
   )
   for requirement in "${requirements[@]}"; do
     pattern="${requirement#*|}"
@@ -1304,35 +1486,33 @@ test_cumulative_audit_preserves_each_task_baseline_and_skip_provenance() {
 
 _codex_testing_rule_matches_source() {
   python3 - "$1" "$REPO_ROOT/rules/common/testing.md" <<'PY'
-import re
 import sys
 from pathlib import Path
 
-installed = Path(sys.argv[1]).read_text().splitlines(keepends=True)
-source = Path(sys.argv[2]).read_text().splitlines(keepends=True)
-start_marker = '<!-- elelem:codex:start -->'
-end_marker = '<!-- elelem:codex:end -->'
-rule_heading = '## rules/common/testing.md'
-canonical_heading = '## Meaningful Assertions'
-rule_pattern = re.compile(r'^## rules/common/[A-Za-z0-9_.-]+\.md$')
-start_lines = [index for index, line in enumerate(installed) if line.rstrip('\r\n') == start_marker]
-end_lines = [index for index, line in enumerate(installed) if line.rstrip('\r\n') == end_marker]
+installed = Path(sys.argv[1]).read_bytes().splitlines(keepends=True)
+source = Path(sys.argv[2]).read_bytes().splitlines(keepends=True)
+start_marker = b'<!-- elelem:codex:start -->\n'
+end_marker = b'<!-- elelem:codex:end -->\n'
+rule_heading = b'## rules/common/testing.md\n'
+canonical_heading = b'## Final test pruning\n'
+start_lines = [index for index, line in enumerate(installed) if line == start_marker]
+end_lines = [index for index, line in enumerate(installed) if line == end_marker]
 if len(start_lines) != 1 or len(end_lines) != 1 or start_lines[0] >= end_lines[0]:
     raise SystemExit('managed block boundaries are missing, duplicated or unordered')
 managed = installed[start_lines[0] + 1:end_lines[0]]
-rule_indexes = [index for index, line in enumerate(managed) if line.rstrip('\r\n') == rule_heading]
+rule_indexes = [index for index, line in enumerate(managed) if line == rule_heading]
 if len(rule_indexes) != 1:
     raise SystemExit('active testing rule entry is missing or duplicated')
 rule_start = rule_indexes[0] + 1
-rule_end = next((index for index in range(rule_start, len(managed)) if rule_pattern.fullmatch(managed[index].rstrip('\r\n'))), len(managed))
+rule_end = next((index for index in range(rule_start, len(managed)) if managed[index].startswith(b'## rules/')), len(managed))
 active_rule = managed[rule_start:rule_end]
-active_indexes = [index for index, line in enumerate(active_rule) if line.rstrip('\r\n') == canonical_heading]
-source_indexes = [index for index, line in enumerate(source) if line.rstrip('\r\n') == canonical_heading]
+active_indexes = [index for index, line in enumerate(active_rule) if line == canonical_heading]
+source_indexes = [index for index, line in enumerate(source) if line == canonical_heading]
 if len(active_indexes) != 1 or len(source_indexes) != 1:
-    raise SystemExit('canonical Meaningful Assertions section is missing or duplicated')
+    raise SystemExit('canonical Final test pruning section is missing or duplicated')
 
-def section(lines: list[str], index: int) -> list[str]:
-    end = next((offset for offset in range(index + 1, len(lines)) if lines[offset].startswith('## ')), len(lines))
+def section(lines: list[bytes], index: int) -> list[bytes]:
+    end = next((offset for offset in range(index + 1, len(lines)) if lines[offset].startswith(b'## ')), len(lines))
     return lines[index:end]
 
 if section(active_rule, active_indexes[0]) != section(source, source_indexes[0]):
@@ -1342,41 +1522,39 @@ PY
 
 _mutate_codex_testing_rule() {
   python3 - "$1" "$2" <<'PY'
-import re
 import sys
 from pathlib import Path
 
 path = Path(sys.argv[1])
 mutation = sys.argv[2]
-lines = path.read_text().splitlines(keepends=True)
+lines = path.read_bytes().decode().splitlines(keepends=True)
 start_marker = '<!-- elelem:codex:start -->'
 end_marker = '<!-- elelem:codex:end -->'
 rule_heading = '## rules/common/testing.md'
-canonical_heading = '## Meaningful Assertions'
-rule_pattern = re.compile(r'^## rules/common/[A-Za-z0-9_.-]+\.md$')
-start_lines = [index for index, line in enumerate(lines) if line.rstrip('\r\n') == start_marker]
-end_lines = [index for index, line in enumerate(lines) if line.rstrip('\r\n') == end_marker]
+canonical_heading = '## Final test pruning'
+start_lines = [index for index, line in enumerate(lines) if line == start_marker + '\n']
+end_lines = [index for index, line in enumerate(lines) if line == end_marker + '\n']
 if len(start_lines) != 1 or len(end_lines) != 1 or start_lines[0] >= end_lines[0]:
     raise SystemExit('mutation fixture has invalid managed block boundaries')
 start, end = start_lines[0], end_lines[0]
-rule_indexes = [index for index in range(start + 1, end) if lines[index].rstrip('\r\n') == rule_heading]
+rule_indexes = [index for index in range(start + 1, end) if lines[index] == rule_heading + '\n']
 if mutation == 'missing-rule':
     if len(rule_indexes) != 1:
         raise SystemExit('mutation fixture does not have one canonical testing rule')
     rule_index = rule_indexes[0]
-    rule_end = next((index for index in range(rule_index + 1, end) if rule_pattern.fullmatch(lines[index].rstrip('\r\n'))), end)
+    rule_end = next((index for index in range(rule_index + 1, end) if lines[index].startswith('## rules/')), end)
     del lines[rule_index:rule_end]
 else:
     if len(rule_indexes) != 1:
         raise SystemExit('mutation fixture does not have one canonical testing rule')
     rule_index = rule_indexes[0]
-    rule_end = next((index for index in range(rule_index + 1, end) if rule_pattern.fullmatch(lines[index].rstrip('\r\n'))), end)
+    rule_end = next((index for index in range(rule_index + 1, end) if lines[index].startswith('## rules/')), end)
     if mutation == 'duplicate-rule':
         lines[rule_end:rule_end] = lines[rule_index:rule_end]
     elif mutation == 'similar-rule':
         lines[rule_index] = lines[rule_index].replace(rule_heading, rule_heading + '-extension', 1)
     else:
-        canonical_indexes = [index for index in range(rule_index + 1, rule_end) if lines[index].rstrip('\r\n') == canonical_heading]
+        canonical_indexes = [index for index in range(rule_index + 1, rule_end) if lines[index] == canonical_heading + '\n']
         if len(canonical_indexes) != 1:
             raise SystemExit('mutation fixture does not have one canonical section')
         canonical_index = canonical_indexes[0]
@@ -1388,13 +1566,17 @@ else:
             lines[canonical_index] = lines[canonical_index].replace(canonical_heading, canonical_heading + ' extension', 1)
         elif mutation == 'canonical-outside':
             del lines[canonical_index:canonical_end]
-            end = next(index for index, line in enumerate(lines) if line.rstrip('\r\n') == end_marker)
+            end = next(index for index, line in enumerate(lines) if line == end_marker + '\n')
             lines[end + 1:end + 1] = canonical_section
+        elif mutation == 'canonical-in-other-rule':
+            del lines[canonical_index:canonical_end]
+            rule_end -= len(canonical_section)
+            lines[rule_end:rule_end] = ['## rules/elelem-language-packs.md\n', *canonical_section]
         elif mutation == 'missing-canonical':
             del lines[canonical_index:canonical_end]
         else:
             raise SystemExit(f'unknown mutation: {mutation}')
-path.write_text(''.join(lines))
+path.write_bytes(''.join(lines).encode())
 PY
 }
 
@@ -1442,19 +1624,23 @@ test_codex_testing_rule_rejects_similar_rule() {
 }
 
 test_codex_testing_rule_rejects_duplicate_canonical_section() {
-  _test_codex_testing_rule_mutation_rejected duplicate-canonical duplicate-canonical 'canonical Meaningful Assertions section is missing or duplicated'
+  _test_codex_testing_rule_mutation_rejected duplicate-canonical duplicate-canonical 'canonical Final test pruning section is missing or duplicated'
 }
 
 test_codex_testing_rule_rejects_similar_canonical_section() {
-  _test_codex_testing_rule_mutation_rejected similar-canonical similar-canonical 'canonical Meaningful Assertions section is missing or duplicated'
+  _test_codex_testing_rule_mutation_rejected similar-canonical similar-canonical 'canonical Final test pruning section is missing or duplicated'
 }
 
 test_codex_testing_rule_rejects_canonical_section_outside_managed_block() {
-  _test_codex_testing_rule_mutation_rejected canonical-outside canonical-outside 'canonical Meaningful Assertions section is missing or duplicated'
+  _test_codex_testing_rule_mutation_rejected canonical-outside canonical-outside 'canonical Final test pruning section is missing or duplicated'
+}
+
+test_codex_testing_rule_rejects_canonical_section_in_other_rule() {
+  _test_codex_testing_rule_mutation_rejected canonical-in-other-rule canonical-in-other-rule 'canonical Final test pruning section is missing or duplicated'
 }
 
 test_codex_testing_rule_rejects_missing_canonical_section() {
-  _test_codex_testing_rule_mutation_rejected missing-canonical missing-canonical 'canonical Meaningful Assertions section is missing or duplicated'
+  _test_codex_testing_rule_mutation_rejected missing-canonical missing-canonical 'canonical Final test pruning section is missing or duplicated'
 }
 
 test_codex_common_rules_are_in_the_managed_block() {
@@ -2451,6 +2637,14 @@ test_opencode_installs_the_actual_shell_enumeration_tools
 test_changed_workflow_skills_are_installed_in_all_harnesses
 test_changed_common_rules_are_installed_in_all_harnesses
 test_codex_testing_rule_matches_installed_source
+test_codex_testing_rule_rejects_missing_rule
+test_codex_testing_rule_rejects_duplicate_rule
+test_codex_testing_rule_rejects_similar_rule
+test_codex_testing_rule_rejects_duplicate_canonical_section
+test_codex_testing_rule_rejects_similar_canonical_section
+test_codex_testing_rule_rejects_canonical_section_outside_managed_block
+test_codex_testing_rule_rejects_canonical_section_in_other_rule
+test_codex_testing_rule_rejects_missing_canonical_section
 test_test_pruning_contract_is_documented
 test_auditor_policy_categories_and_decisions_are_explicit
 test_auditor_rule_discovery_freezes_complete_harness_sources
@@ -2459,6 +2653,8 @@ test_removal_handoff_requires_survivors_only_when_the_criterion_does
 test_uncertain_survivor_handling_does_not_override_named_removal
 test_archived_evidence_has_one_dispatcher_owner_and_preserves_auditor_obligations
 test_canonical_rule_resolution_uses_verified_active_scope
+test_on_demand_pruning_authority_contract
+test_installed_on_demand_criteria_sources
 test_auditor_contract_is_wired_to_workers_reviewers_docs_and_scenarios
 test_auditor_prompt_supplies_category_definitions_and_authority_inputs
 test_final_pruning_task_honors_scoped_pruning_audit_skips

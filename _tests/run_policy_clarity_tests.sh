@@ -5,8 +5,13 @@ script_directory="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 project_root="$(cd "$script_directory/.." && pwd)"
 
 python3 - "$project_root" <<'PY'
+import hashlib
+import json
+import os
 import re
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 root = Path(sys.argv[1])
@@ -31,6 +36,7 @@ paths = {
     "rust_testing": "rules/rust/testing.md",
     "artifacts": "skills/_shared/workflow-artifacts.md",
     "pruning": "skills/_shared/test-pruning.md",
+    "criteria": "skills/_shared/meaningful-assertions.md",
     "readme": "README.md",
 }
 
@@ -76,6 +82,151 @@ def check(identifier: str, condition: bool) -> None:
     else:
         print(f"[FAIL] {identifier}")
         failed += 1
+
+
+def current_pruning_contract() -> bool:
+    with tempfile.TemporaryDirectory() as directory:
+        result = subprocess.run(
+            ["bash", str(root / "_tests/measure_policy_load.sh"), "--current-pruning", str(root)],
+            cwd=directory, capture_output=True, text=True,
+        )
+        try:
+            report = json.loads(result.stdout)
+        except json.JSONDecodeError:
+            return False
+        return (
+            result.returncode == 0
+            and isinstance(report.get("events"), list)
+            and isinstance(report.get("eager_words"), int)
+            and isinstance(report.get("eager_criteria_present"), bool)
+            and not list(Path(directory).iterdir())
+        )
+
+
+check("C31 current pruning inspection emits JSON without historical inputs or writes", current_pruning_contract())
+
+
+def relocated_criteria_is_intact() -> bool:
+    resource = root / "skills/_shared/meaningful-assertions.md"
+    if not resource.is_file():
+        return False
+    content = resource.read_bytes()
+    rule = texts["common_testing"]
+    return (
+        len(content) == 3413
+        and hashlib.sha256(content).hexdigest() == "809ce254c1db1ee00979d1287299c71b0cb8b69dc7993343c0066e66bfb5daf2"
+        and rule.count("## Final test pruning\n") == 1
+        and "## Meaningful Assertions\n" not in rule
+        and "cumulative" in rule.split("## Final test pruning\n", 1)[1].split("\n## ", 1)[0]
+    )
+
+
+check("C32 relocated criteria retain exact bytes and a unique final pruning trigger", relocated_criteria_is_intact())
+
+
+def active_trigger_identity_is_pinned() -> bool:
+    rule = (root / "rules/common/testing.md").read_bytes()
+    start = rule.find(b"## Final test pruning\n")
+    end = rule.find(b"## Test-Driven Development\n", start)
+    pin = "fdfae5c53d187991b9163845297ab2b2749225dfc4b2784f5b80101155a3a231"
+    return start >= 0 and end > start and hashlib.sha256(rule[start:end]).hexdigest() == pin and pin in texts["pruning"]
+
+
+check("C34 active pruning trigger has a verifiable exact identity", active_trigger_identity_is_pinned())
+
+
+def current_pruning_attribution() -> tuple[bool, str]:
+    source = Path(os.environ.get("POLICY_LOAD_INSPECTION_ROOT", str(root)))
+    result = subprocess.run(
+        ["bash", str(source / "_tests/measure_policy_load.sh"), "--current-pruning", str(source)],
+        capture_output=True, text=True,
+    )
+    try:
+        report = json.loads(result.stdout)
+    except json.JSONDecodeError:
+        return False, "inspection did not produce JSON"
+    if result.returncode != 0:
+        return False, "inspection exited unsuccessfully"
+    events = report["events"]
+    resource = "skills/_shared/meaningful-assertions.md"
+    selected = [event for event in events if event["source"] == resource]
+    if len(selected) != 2:
+        old = any(event["source"] == "rules/common/testing.md" for event in events)
+        return False, f"expected two resource events, got {len(selected)}; legacy testing source={old}"
+    pin = "809ce254c1db1ee00979d1287299c71b0cb8b69dc7993343c0066e66bfb5daf2"
+    labels = {(event["actor"], event["action"]) for event in selected}
+    expected = {
+        ("coordinator", "whole-resource read"),
+        ("coordinator to independent pruning auditor", "verbatim auditor delivery"),
+    }
+    if labels != expected or any(event["selection"] != "full file" or event["span_sha256"] != pin for event in selected):
+        return False, "resource read or delivery attribution differs"
+    if report["eager_criteria_present"]:
+        return False, "criteria are present in eager rules"
+    other_events = report.get("other_events")
+    if not isinstance(other_events, dict) or any(event["source"] == resource for events in other_events.values() for event in events):
+        return False, "non-pruning scenario attribution is missing or reads criteria"
+    return True, ""
+
+
+attribution_valid, attribution_reason = current_pruning_attribution()
+check("C33 actual pruning events distinguish the on-demand read from auditor delivery", attribution_valid)
+if not attribution_valid:
+    print(f"[DETAIL] C33 {attribution_reason}")
+
+
+def auditor_delivery_reuses_the_frozen_resource_read() -> bool:
+    resource = root / "skills/_shared/meaningful-assertions.md"
+    with tempfile.TemporaryDirectory() as directory:
+        temporary = Path(directory)
+        (temporary / "sitecustomize.py").write_text(
+            "import os\n"
+            "from pathlib import Path\n"
+            "original = Path.read_bytes\n"
+            "def counted(path):\n"
+            "    if str(path) == os.environ['CRITERIA_PATH']:\n"
+            "        with open(os.environ['READ_COUNT_PATH'], 'a') as stream:\n"
+            "            stream.write('read\\n')\n"
+            "    return original(path)\n"
+            "Path.read_bytes = counted\n"
+        )
+        count_path = temporary / "reads"
+        environment = {
+            **os.environ,
+            "PYTHONPATH": str(temporary),
+            "CRITERIA_PATH": str(resource),
+            "READ_COUNT_PATH": str(count_path),
+        }
+        result = subprocess.run(
+            ["bash", str(root / "_tests/measure_policy_load.sh"), "--current-pruning", str(root)],
+            cwd=temporary, env=environment, capture_output=True, text=True,
+        )
+        if result.returncode or not count_path.is_file():
+            return False
+        report = json.loads(result.stdout)
+        selected = [event for event in report["events"] if event["source"] == "skills/_shared/meaningful-assertions.md"]
+        return (
+            count_path.read_text().splitlines() == ["read"]
+            and len(selected) == 2
+            and all(selected[0][key] == selected[1][key] for key in ("source", "selection", "sha256", "span_sha256", "start_line", "end_line", "words"))
+            and selected[0]["reuse_status"] != selected[1]["reuse_status"]
+            and "reus" in selected[1]["reuse_status"].lower()
+        )
+
+
+check("C35 auditor delivery reuses one frozen resource read", auditor_delivery_reuses_the_frozen_resource_read())
+
+
+archive_provenance = section(texts["pruning"], "### Archived-source reassessment evidence", "### Live audit decisions and coverage")
+removal_provenance = section(texts["pruning"], "## Apply supported removals and recover safely", "## Evidence, invalidation, and handoff")
+auditor_provenance = section(texts["pruning"], "## Auditor prompt template", "")
+provenance_terms = ("active trigger", "loaded helper", "resolved resource", "raw digest")
+check("C36 archived reassessment requires original instruction provenance", has_all(archive_provenance, ("original", *provenance_terms)))
+check("C37 removal evidence preserves instruction provenance", has_all(removal_provenance, provenance_terms))
+check("C38 auditor packet supplies current and archived instruction provenance", has_all(auditor_provenance, (
+    "[ACTIVE_TRIGGER_IDENTITY]", "[LOADED_HELPER_IDENTITY]", "[RESOLVED_RESOURCE_IDENTITY_AND_RAW_DIGEST]",
+    "[ARCHIVED_INSTRUCTION_PROVENANCE]", *provenance_terms,
+)))
 
 
 common_default = section(texts["common_style"], "## Default Rule: Write Code Without Comments", "## Docblocks")
@@ -181,7 +332,7 @@ cleanup = section(texts["artifacts"], "## Clean-up contract", "")
 readme_workflows = section(texts["readme"], "## Workflow skills", "### Implementation model selection")
 check("C22 temporary archive eligibility keeps ownership, temporary status, scope and release gates together", has_pattern(artifact_state, r"for a recovery snapshot, also record its ownership, purpose and explicit temporary classification") and has_pattern(cleanup, r"recovery snapshot is a cleanup candidate only when that workflow created it, explicitly registered it as temporary, recorded its ownership and purpose, and it remains within the recorded owned scope") and has_pattern(cleanup, r"no longer be required for active recovery or evidence, and all applicable final review, verification and cleanup gates must permit removal") and has_pattern(cleanup, r"candidate eligibility does not release evidence or waive a gate") and has_pattern(cleanup, r"filename, extension or registration alone is not authority"))
 check("C23 protected archive meanings and path safeguards remain explicit", has_pattern(cleanup, r"user-owned, pre-existing, unregistered and harness-owned archives, and user deliverables, remain protected") and has_pattern(readme_workflows, r"user-owned, pre-existing, unregistered and harness-owned archives, and user-requested deliverables.*remain protected") and has_pattern(cleanup, r"before deleting each eligible path, reject absolute paths, `\.\.` traversal, paths outside its recorded root, and any symlink in the file or parent path") and has_pattern(cleanup, r"re-check the resolved parent remains inside that root") and has_pattern(cleanup, r"preserve unregistered and unknown files, including unknown directories") and has_pattern(cleanup, r"delete `workflow\.md` last so a failure retains the recovery registry") and has_pattern(cleanup, r"if any registered file is retained or clean.?up fails, retain `workflow\.md` and report the remaining paths") and has_pattern(cleanup, r"remove the workflow directory or staging directories only if empty"))
-meaningful_assertions = section(texts["common_testing"], "## Meaningful Assertions", "## Test-Driven Development")
+meaningful_assertions = texts["criteria"]
 pruning_scope = section(texts["pruning"], "## Scope and entry conditions", "### Scoped skip inputs and acceptance")
 case_boundaries = section(meaningful_assertions, "### Test and case boundaries", "")
 check("C25 canonical boundary ownership is consumed from the active source", "### Test and case boundaries" in meaningful_assertions and has_pattern(meaningful_assertions, r"this section is the sole canonical value rule") and has_pattern(pruning_scope, r"apply the case boundary definition from the already retrieved active canonical meaningful assertions section"))
