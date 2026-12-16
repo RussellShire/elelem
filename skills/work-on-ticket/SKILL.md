@@ -10,10 +10,10 @@ metadata:
 
 ## Load the Ticketing Rules First
 
-Before fetching or recovering ticket context, read `../_shared/tickets.md`
-relative to the directory of the actually loaded skill using
-`{{READ_FILE_TOOL}}`. If it is missing or inaccessible, block recovery; do not
-use a checkout, history or link-only fallback.
+Before fetching or recovering ticket context, read `../_shared/tickets.md` and
+read `../_shared/ticket-recovery.md` relative to the directory of the actually
+loaded skill using `{{READ_FILE_TOOL}}`. If either is missing or inaccessible,
+block recovery; do not use a checkout, history or link-only fallback.
 
 The `detect-ticketing-system` skill identifies the system. The
 `workflow-coordinator` owns phase transitions. This skill bridges session
@@ -44,7 +44,7 @@ You **MUST** complete these steps in order. Do not skip a step and do not reorde
 
 2. **Fetch the ticket.** Retrieve its full content: title, description, labels, status, parent or epic relationship, child or sub-issue references, and linked tickets. See "Per-system fetch" below for the specific API calls.
 
-3. **Run `resolve_epic_context`.** Apply the complete tier-marker, parent-walk, fallback and recovery safeguards in `../_shared/tickets.md`. If a required parent cannot be resolved or any guard fails, use `{{ASK_USER_QUESTION_TOOL}}` to ask the user to resolve the specific reference, then stop without partial context.
+3. **Run `resolve_epic_context`.** Apply the tier-marker rules in `../_shared/tickets.md` and the complete parent-walk, fallback and recovery safeguards in `../_shared/ticket-recovery.md`. If a required parent cannot be resolved or any guard fails, use `{{ASK_USER_QUESTION_TOOL}}` to ask the user to resolve the specific reference, then stop without partial context.
 
 4. **Extract and qualify the design.** Extract the full Epic `## Design`, provenance and any Story theme returned by the shared procedure. Carry the entire ticket scope, acceptance criteria, dependencies and exclusions forward without broadening it. If the Epic has no `## Design`, follow the shared manual fallback and ask for context; do not guess or proceed. Recovered ticket content is not automatic proof that assumptions remain valid or that implementation is approved.
 
@@ -98,8 +98,8 @@ You **MUST** complete these steps in order. Do not skip a step and do not reorde
 ## Per-System Fetch
 
 Fetch each system's ticket data and marker/parent fields needed by
-`resolve_epic_context`. Interpret those fields using the canonical marker and
-recovery rules in `../_shared/tickets.md`.
+`resolve_epic_context`. Interpret those fields using the canonical marker rules
+in `../_shared/tickets.md` and recovery rules in `../_shared/ticket-recovery.md`.
 
 ### GitHub Issues
 
@@ -140,7 +140,7 @@ For multiple requested tickets, carry each ticket's identity, scope, and ownersh
 - **Ticket already partially implemented**: read git history and current code state, present what exists to the user, and adjust the scope to cover only the remaining work before step 7.
 - **Ticket depends on unfinished work**: flag the dependency. Ask the user whether to work on the dependency first or to proceed with stubs or interfaces for the missing pieces.
 - **Ticket description is vague**: use the epic's design context to fill in gaps. If still unclear after that, ask the user targeted questions before proceeding. You **MUST NOT** guess at requirements.
-- **No ticketing system detected**: if the user provides a ticket reference but `detect-ticketing-system` returns "none", ask the user to paste the ticket content (and the parent epic content if applicable) directly, then run `resolve_epic_context` against the pasted content using the Markdown fallback rules in `../_shared/tickets.md`.
+- **No ticketing system detected**: if the user provides a ticket reference but `detect-ticketing-system` returns "none", ask the user to paste the ticket content (and the parent epic content if applicable) directly, then run `resolve_epic_context` against the pasted content using the Markdown fallback rules in `../_shared/ticket-recovery.md`.
 
 Return the recovered ticket context to the active coordinator. Ticket approval
 or scope confirmation does not satisfy upstream phases. Pause for missing

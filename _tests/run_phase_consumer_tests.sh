@@ -43,6 +43,8 @@ for name, relative in paths.items():
     texts[name] = path.read_text(encoding="utf-8")
 
 for name, relative in (
+    ("ticket_creation", "skills/_shared/ticket-creation.md"),
+    ("ticket_recovery", "skills/_shared/ticket-recovery.md"),
     ("implementation_planning", "skills/implementation-planning/SKILL.md"),
     ("blueprint_prompt", "skills/implementation-planning/blueprint-reviewer-prompt.md"),
 ):
@@ -159,7 +161,7 @@ def committee_contract(texts_to_check: dict[str, str]) -> bool:
 
 
 def ticket_creation_owner_contract(owner: str) -> bool:
-    creation = section(owner, "## Creation and Decomposition\n", "## Recovery Before Implementation\n")
+    creation = section(owner, "## Creation and Decomposition\n", "## Ticket Sizing\n")
     required = (
         "at least 2 coherent named themes", "At least 2 themes each decompose into at least 2 Tasks",
         "total Task count is at least 4", "A single-theme Epic always stays flat",
@@ -169,10 +171,10 @@ def ticket_creation_owner_contract(owner: str) -> bool:
     return has_all(creation, required)
 
 
-def ticket_recovery_owner_contract(owner: str) -> bool:
-    recovery = section(owner, "## Recovery Before Implementation\n", "## Ticket Sizing\n")
-    sizing = section(owner, "## Ticket Sizing\n", "## Validation\n")
-    validation = section(owner, "## Validation\n", "## Ordering\n")
+def ticket_recovery_owner_contract(owner: str, creation: str) -> bool:
+    recovery = owner
+    sizing = section(creation, "## Ticket Sizing\n", "## Validation\n")
+    validation = section(creation, "## Validation\n", "## Ordering\n")
     recovery_rules = (
         "Maximum walk depth**: 2 hops", "Cycle guard", "Ambiguity guard",
         "explicit Epic tier marker always wins", "parent reference cannot be resolved",
@@ -189,24 +191,25 @@ def ticket_recovery_owner_contract(owner: str) -> bool:
 
 
 def ticket_ordering_contract(owner: str, create: str) -> bool:
-    ordering = section(owner, "## Ordering\n", "## Procedures\n")
+    ordering = owner.split("## Ordering\n", 1)[-1]
     grouped_order = "When Stories are present, order Stories first by dependency, then Tasks within each Story by dependency."
     return (
         has_all(ordering, ("foundations and dependencies first", "features next", "integration after dependencies", "polish last", grouped_order))
-        and "Present the order using `../_shared/tickets.md`" in create
+        and "Present the order using `../_shared/ticket-creation.md`" in create
         and grouped_order not in create
     )
 
 
-def linear_degradation_contract(owner: str, create: str, work: str) -> bool:
-    markers = section(owner, "## Tier Markers\n", "## Creation and Decomposition\n")
-    recovery = section(owner, "### Degraded Linear Recovery\n", "### Termination rule\n")
+def linear_degradation_contract(owner: str, creation_owner: str, recovery_owner: str, create: str, work: str) -> bool:
+    markers = owner.split("## Tier Markers\n", 1)[-1]
+    recovery = section(recovery_owner, "### Degraded Linear Recovery\n", "### Termination rule\n")
     marker_rules = ("degraded two-tier Linear", "`story:<slug>`", "lowercase, hyphenated ASCII", "derived from the Story theme statement")
     recovery_rules = ("Only after Linear rejects the nested Epic-Story-Task shape", "following its parent to the Epic in one hop", "Extract the Epic's `## Design`", "`story:<slug>` label to find the corresponding `### Story:")
     create_rules = ("Attempt the two-level nest first", "Linear's API rejects the nested shape", "degraded two-tier representation", "MUST** document this degradation in the Step 9 report")
     return (
         has_all(markers, marker_rules)
         and has_all(recovery, recovery_rules)
+        and has_all(creation_owner, ("Linear rejects the nested Epic-Story-Task shape", "attach Tasks directly to the Epic", "`story:<slug>`"))
         and has_all(create, create_rules)
         and "`parent` and labels fields required by the shared resolver" in work
         and "lowercase, hyphenated ASCII" not in create + work
@@ -235,41 +238,54 @@ def ticket_consumers_contract(create: str, work: str) -> bool:
         and has_all(work, work_rules + (
             "user has referenced a specific ticket", "Adjust scope", "Need more context",
             "Return the recovered ticket context to the active coordinator", "does not satisfy upstream phases",
-            "Markdown fallback rules in `../_shared/tickets.md`",
+            "Markdown fallback rules in `../_shared/ticket-recovery.md`",
         ))
     )
 
 
 def ticket_contract(texts_to_check: dict[str, str]) -> bool:
     owner = texts_to_check["tickets"]
+    creation = texts_to_check["ticket_creation"]
+    recovery = texts_to_check["ticket_recovery"]
     create = texts_to_check["create"]
     work = texts_to_check["work"]
     owner_sections = (
-        has_all(owner, ("## Hierarchy Model", "## Tier Markers", "## Recovery Before Implementation", "rule in \"Creation and Decomposition\""))
+        has_all(owner, ("## Hierarchy Model", "## Tier Markers", "## Single Source of Truth", "## Validation"))
         and "decomposition rule in `create-tickets/SKILL.md`" not in owner
+        and "ticket-creation.md" not in owner and "ticket-recovery.md" not in owner
+        and "## Creation and Decomposition" not in owner and "## Recovery Before Implementation" not in owner
+        and has_all(owner, ("Epic body **MUST** also preserve the approved plan revision and approval reference", "MUST NOT** carry a `## Design` heading"))
     )
     return (
         owner_sections
-        and ticket_creation_owner_contract(owner)
-        and ticket_recovery_owner_contract(owner)
-        and ticket_ordering_contract(owner, create)
-        and linear_degradation_contract(owner, create, work)
+        and ticket_creation_owner_contract(creation)
+        and ticket_recovery_owner_contract(recovery, creation)
+        and ticket_ordering_contract(creation, create)
+        and linear_degradation_contract(owner, creation, recovery, create, work)
         and ticket_consumers_contract(create, work)
     )
 
 
 def installed_ticket_contract(texts_to_check: dict[str, str]) -> bool:
-    consumers = ("create", "work", "detect")
-    return all(
+    consumers = (("create", "ticket-creation.md", "ticket-recovery.md"), ("work", "ticket-recovery.md", "ticket-creation.md"))
+    return not any(
+        filename in texts_to_check["detect"]
+        for filename in ("tickets.md", "ticket-creation.md", "ticket-recovery.md")
+    ) and all(
         has_required_load(
             section(texts_to_check[name], "## Load the Ticketing Rules First\n", "\n\n"),
             "../_shared/tickets.md",
         )
+        and has_required_load(
+            section(texts_to_check[name], "## Load the Ticketing Rules First\n", "\n\n"),
+            "../_shared/" + operation,
+        )
+        and opposite not in texts_to_check[name]
         and has_all(
             section(texts_to_check[name], "## Load the Ticketing Rules First\n", "\n\n"),
-            ("actually loaded skill", "do not use a checkout, history or link-only fallback"),
+            ("actually loaded skill", "{{READ_FILE_TOOL}}", "missing or inaccessible", "block", "do not use a checkout, history or link-only fallback"),
         )
-        for name in consumers
+        for name, operation, opposite in consumers
     )
 
 
@@ -293,6 +309,26 @@ def ticket_unresolved_parent_question_contract(work: str) -> bool:
         "{{ASK_USER_QUESTION_TOOL}}",
         "ask the user to resolve the specific reference",
         "stop without partial context",
+    ))
+
+
+def pickup_story_shape_contract(owner: str, work: str) -> bool:
+    validation = owner.split("## Validation\n", 1)[-1]
+    return (
+        has_required_load(work, "../_shared/tickets.md")
+        and has_all(validation, (
+            "A Story containing fewer than 2 or more than 6 child Tasks",
+            "A single-Story Epic", "surfaced by `work-on-ticket`",
+            "when observed", "do not perform additional lookups",
+        ))
+    )
+
+
+def pickup_field_owner_contract(work: str) -> bool:
+    fetch = section(work, "## Per-System Fetch\n", "### GitHub Issues\n")
+    return has_all(fetch, (
+        "marker rules in `../_shared/tickets.md`",
+        "recovery rules in `../_shared/ticket-recovery.md`",
     ))
 
 
@@ -344,10 +380,10 @@ def ticket_pickup_result_contract(work: str) -> bool:
     ))
 
 
-def github_hierarchy_contract(create: str, owner: str) -> bool:
+def github_hierarchy_contract(create: str, creation: str, recovery: str) -> bool:
     github = section(create, "### GitHub Issues\n", "### Jira\n")
-    hierarchy = section(owner, "### GitHub Relationship Degradation\n", "### Termination rule\n")
-    parent_references = section(owner, "### Parent references by system\n", "Parent lookup failures")
+    hierarchy = creation + recovery
+    parent_references = section(recovery, "### Parent references by system\n", "Parent lookup failures")
     return has_all(github, (
         "matching textual parent references in Story and Task bodies when creating them",
         "Epic -> Story -> Task", "If Task-to-Story is explicitly rejected",
@@ -371,7 +407,7 @@ def github_hierarchy_contract(create: str, owner: str) -> bool:
 
 
 def epic_body_limit_contract(owner: str, create: str) -> bool:
-    limits = section(owner, "## Epic Body Limits\n", "## Single Source of Truth\n")
+    limits = section(owner, "## Epic Body Limits\n", "## Creation and Decomposition\n")
     failure = section(create, "8. **Back-fill the epic body.**", "9. **Report to the user.**")
     github = section(create, "### GitHub Issues\n", "### Jira\n")
     return has_all(limits, (
@@ -524,11 +560,14 @@ check(
     "unresolved ticket parent asks user to resolve the reference before stopping",
     ticket_unresolved_parent_question_contract(texts["work"]),
 )
+check("pickup surfaces observed malformed Story shapes without extra lookups", pickup_story_shape_contract(texts["tickets"], texts["work"]))
+check("pickup fetch names the marker and recovery policy owners", pickup_field_owner_contract(texts["work"]))
 check("ticket detection reports certainty, support and evidence by precedence", ticket_detection_contract(texts["detect"]))
 check("ticket creation preserves detection certainty before writes", ticket_creation_result_contract(texts["create"]))
 check("ticket pickup preserves detection certainty before fetching", ticket_pickup_result_contract(texts["work"]))
-check("GitHub relationship degradation preserves the recoverable hierarchy", github_hierarchy_contract(texts["create"], texts["tickets"]))
-check("complete Epic body limits stop unsafe creation and back-fill", epic_body_limit_contract(texts["tickets"], texts["create"]))
+check("ticket policies retain isolated shared and operation ownership", ticket_contract(texts))
+check("GitHub relationship degradation preserves the recoverable hierarchy", github_hierarchy_contract(texts["create"], texts["ticket_creation"], texts["ticket_recovery"]))
+check("complete Epic body limits stop unsafe creation and back-fill", epic_body_limit_contract(texts["ticket_creation"], texts["create"]))
 check("ticket scope question remains portable and single-choice", work_question_is_portable_and_single_choice(texts["work"]))
 check("discovery and ticket consumers load installed-source contracts", discovery_contract(texts))
 check("Research remains conversational while Planning committee remains distinct", research_selection_contract(texts["research"], texts["coordinator"], texts["phase_evidence"]))

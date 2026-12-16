@@ -19,6 +19,11 @@ workflow_files=(
   "skills/research/SKILL.md"
   "skills/brainstorming/SKILL.md"
   "skills/work-on-ticket/SKILL.md"
+  "skills/create-tickets/SKILL.md"
+  "skills/detect-ticketing-system/SKILL.md"
+  "skills/_shared/tickets.md"
+  "skills/_shared/ticket-creation.md"
+  "skills/_shared/ticket-recovery.md"
   "skills/fast-path-implementation/SKILL.md"
   "skills/_shared/worker-contract.md"
   "skills/_shared/code-review.md"
@@ -1171,7 +1176,7 @@ _write_expected_installed_skill() {
 }
 
 test_changed_workflow_skills_are_installed_in_all_harnesses() {
-  local harness file relative question_tool skill_tool dispatch_tool expected missing=0
+  local harness file relative question_tool skill_tool dispatch_tool expected entry operation reference target missing=0
   for harness in claude opencode codex; do
     case "$harness" in
       claude) question_tool='AskUserQuestion'; skill_tool='Skill'; dispatch_tool='Agent' ;;
@@ -1186,6 +1191,22 @@ test_changed_workflow_skills_are_installed_in_all_harnesses() {
         _fail "installed_content_${harness}_${relative//\//_}" "installed skill differs from its correctly substituted source"
         missing=1
       fi
+    done
+    for entry in create-tickets work-on-ticket; do
+      case "$entry" in
+        create-tickets) operation=ticket-creation.md ;;
+        work-on-ticket) operation=ticket-recovery.md ;;
+      esac
+      for file in tickets.md "$operation"; do
+        reference="../_shared/$file"
+        target="$TEST_TMP/$harness/skills/$entry/$reference"
+        if ! grep -Fq "\`$reference\`" "$TEST_TMP/$harness/skills/$entry/SKILL.md" || [[ ! -f "$target" ]] || [[ ! "$target" -ef "$TEST_TMP/$harness/skills/_shared/$file" ]]; then
+          _fail "installed_ticket_reference_${harness}_${entry}_${file}" "installed relative reference does not resolve to the intended regular file"
+          missing=1
+        else
+          _pass "installed_ticket_reference_${harness}_${entry}_${file}"
+        fi
+      done
     done
   done
   if (( missing == 0 )); then
@@ -2043,21 +2064,21 @@ test_blocker_review_findings_are_scoped_to_affected_work() {
 _check_ticketing_contracts() {
   local root="$1" dispatch="${2:-all}" requirement file phrase content missing=0 live_case_id=54 skip_case
   local requirements=(
-    'skills/_shared/tickets.md|If Task-to-Story is explicitly rejected'
-    'skills/_shared/tickets.md|Give the Task no native parent'
-    'skills/_shared/tickets.md|Do not also make the Task a native child of the Epic'
-    'skills/_shared/tickets.md|When a native relationship succeeds, its immediate parent must match the body'
-    'skills/_shared/tickets.md|use the native parent field first'
-    'skills/_shared/tickets.md|Story theme'
-    'skills/_shared/tickets.md|complete Epic `## Design`'
-    'skills/_shared/tickets.md|Do not retry an uncertain operation'
-    'skills/_shared/tickets.md|attempt each Epic-to-Task relationship at most once'
-    'skills/_shared/tickets.md|Epic: #N` in the Task body records the ancestor and does not replace the Story parent'
-    'skills/_shared/tickets.md|A rejected flat Epic-to-Task relationship uses the same textual Epic reference'
-    'skills/_shared/tickets.md|complete rendered Epic body'
-    'skills/_shared/tickets.md|Do not create children under a missing or incomplete Epic'
-    'skills/_shared/tickets.md|An Epic body update may be attempted at most once'
-    'skills/_shared/tickets.md|Do not evade a limit with additional headings'
+    'skills/_shared/ticket-creation.md|If Task-to-Story is explicitly rejected'
+    'skills/_shared/ticket-creation.md|Give the Task no native parent'
+    'skills/_shared/ticket-creation.md|Do not also make the Task a native child of the Epic'
+    'skills/_shared/ticket-creation.md|When a native relationship succeeds, its immediate parent must match the body'
+    'skills/_shared/ticket-recovery.md|use the native parent field first'
+    'skills/_shared/ticket-recovery.md|Story theme'
+    'skills/_shared/ticket-recovery.md|complete Epic `## Design`'
+    'skills/_shared/ticket-creation.md|Do not retry an uncertain operation'
+    'skills/_shared/ticket-creation.md|attempt each Epic-to-Task relationship at most once'
+    'skills/_shared/ticket-recovery.md|Epic: #N` in the Task body records the ancestor and does not replace the Story parent'
+    'skills/_shared/ticket-creation.md|A rejected flat Epic-to-Task relationship uses the same textual Epic reference'
+    'skills/_shared/ticket-creation.md|complete rendered Epic body'
+    'skills/_shared/ticket-creation.md|Do not create children under a missing or incomplete Epic'
+    'skills/_shared/ticket-creation.md|An Epic body update may be attempted at most once'
+    'skills/_shared/ticket-creation.md|Do not evade a limit with additional headings'
     'skills/detect-ticketing-system/SKILL.md|`confirmed`, `candidate`, `ambiguous`, `unsupported` or `none`'
     'skills/detect-ticketing-system/SKILL.md|MCP > remote > CLI'
     'skills/detect-ticketing-system/SKILL.md|| one supported MCP | confirmed |'
@@ -2110,9 +2131,11 @@ test_ticketing_contracts_match_approved_workflow() {
 
 _test_ticketing_contract_mutation_is_rejected() {
   local name="$1" relative="$2" before="$3" after="$4"
-  local fixture="$TEST_TMP/ticketing-contract-$name" output status=0 source
+  local fixture="$TEST_TMP/ticketing-contract-$name" output status=0 source expected
   local sources=(
     'skills/_shared/tickets.md'
+    'skills/_shared/ticket-creation.md'
+    'skills/_shared/ticket-recovery.md'
     'skills/detect-ticketing-system/SKILL.md'
     'skills/create-tickets/SKILL.md'
     'skills/work-on-ticket/SKILL.md'
@@ -2122,13 +2145,22 @@ _test_ticketing_contract_mutation_is_rejected() {
     mkdir -p "$fixture/$(dirname "$source")"
     cp "$REPO_ROOT/$source" "$fixture/$source"
   done
+  if ! output="$(_check_ticketing_contracts "$fixture" 2>&1)"; then
+    _fail "ticketing_contract_mutation_$name" "unmodified fixture failed: $output"
+    return
+  fi
+  if ! grep -Fq "$before" "$fixture/$relative"; then
+    _fail "ticketing_contract_mutation_$name" "required clause is absent before mutation"
+    return
+  fi
   TICKET_MUTATION_BEFORE="$before" TICKET_MUTATION_AFTER="$after" perl -0777 -i -pe 's/\Q$ENV{TICKET_MUTATION_BEFORE}\E/$ENV{TICKET_MUTATION_AFTER}/g' "$fixture/$relative"
   if grep -Fq "$before" "$fixture/$relative"; then
     _fail "ticketing_contract_mutation_$name" "mutation did not replace the unsafe or required clause"
     return
   fi
   output="$(_check_ticketing_contracts "$fixture" 2>&1)" || status=$?
-  if (( status == 0 )) || ! grep -Fq '[FAIL] ticketing_contract_' <<< "$output"; then
+  expected="ticketing_contract_${relative##*/}_${before//[^[:alnum:]]/_}"
+  if (( status == 0 )) || ! grep -Fq "[FAIL] $expected:" <<< "$output"; then
     _fail "ticketing_contract_mutation_$name" "checker accepted the mutated ticket contract"
     return
   fi
@@ -2139,7 +2171,7 @@ test_ticketing_contracts_reject_unsafe_mutations() {
   _test_ticketing_contract_mutation_is_rejected cli_confirmation 'skills/detect-ticketing-system/SKILL.md' '| one CLI-only match | candidate |' '| one CLI-only match | confirmed |'
   _test_ticketing_contract_mutation_is_rejected pickup_fetch 'skills/work-on-ticket/SKILL.md' 'ask the user to select and confirm a supported target before fetching' 'fetch the unresolved target immediately'
   _test_ticketing_contract_mutation_is_rejected github_parent 'skills/create-tickets/SKILL.md' 'give the Task no native parent' 'attach the Task to both the Story and the Epic'
-  _test_ticketing_contract_mutation_is_rejected body_retry 'skills/_shared/tickets.md' 'An Epic body update may be attempted at most once' 'An Epic body update may be attempted repeatedly'
+  _test_ticketing_contract_mutation_is_rejected body_retry 'skills/_shared/ticket-creation.md' 'An Epic body update may be attempted at most once' 'An Epic body update may be attempted repeatedly'
 }
 
 _check_instruction_contracts() {
@@ -2412,6 +2444,7 @@ test_negative_selection_checker_rejects_incidental_crashes
 test_blocker_containment_policy_is_dependency_scoped
 test_blocker_review_findings_are_scoped_to_affected_work
 test_ticketing_contracts_match_approved_workflow
+test_ticketing_contracts_reject_unsafe_mutations
 test_instruction_contracts_match_approved_workflow
 test_instruction_contracts_reject_obsolete_advice
 test_opencode_installs_the_actual_shell_enumeration_tools

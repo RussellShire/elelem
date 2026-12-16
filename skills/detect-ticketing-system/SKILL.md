@@ -10,13 +10,6 @@ metadata:
 
 This skill is a reusable detection capability invoked by `create-tickets`, `work-on-ticket`, and any other skill that needs to know where tickets live for the current project. It does not create or read tickets itself; it only identifies the system.
 
-## Load the Ticketing Rules First
-
-Before returning a system result to a ticketing consumer, read
-`../_shared/tickets.md` relative to the directory of the actually loaded skill
-using `{{READ_FILE_TOOL}}`. If it is missing or inaccessible, block the affected
-action; do not use a checkout, history or link-only fallback.
-
 ## Result contract
 
 Return one result with `status`, `system`, `matches`, `mechanism` and `evidence`. `status` is exactly one of `confirmed`, `candidate`, `ambiguous`, `unsupported` or `none`. Keep every detected match in `matches`, including its system, mechanism, evidence, confidence and whether that system is supported by this skill. Do not discard a lower-precedence match when it affects certainty. The summary `system`, `mechanism` and `evidence` describe the selected result; use `system: null` when no single system is selected.

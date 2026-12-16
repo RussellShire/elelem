@@ -10,14 +10,14 @@ metadata:
 
 ## Load the Ticketing Rules First
 
-Before any ticket decomposition or creation, read `../_shared/tickets.md`
-relative to the directory of the actually loaded skill using
-`{{READ_FILE_TOOL}}`. If it is missing or inaccessible, block ticket creation;
-do not use a checkout, history or link-only fallback.
+Before any ticket decomposition or creation, read `../_shared/tickets.md` and
+read `../_shared/ticket-creation.md` relative to the directory of the actually
+loaded skill using `{{READ_FILE_TOOL}}`. If either is missing or inaccessible,
+block ticket creation; do not use a checkout, history or link-only fallback.
 
 The `detect-ticketing-system` skill identifies the system. This skill creates
 tickets from an approved design while applying the canonical hierarchy,
-grouping, marker and sizing rules in `../_shared/tickets.md`.
+marker rules in `../_shared/tickets.md` and creation rules in `../_shared/ticket-creation.md`.
 
 **Precondition**: the user has explicitly requested ticket creation, and an approved design is available from an explicit workflow approval tied to a plan revision, or from an approved external specification. Conversation context alone is not a durable approved input. If the current workflow has no approved plan revision or approval reference, do not create tickets: return to `workflow-coordinator` to resume the required phases. If there is no active workflow, invoke `workflow-coordinator` to establish one. Missing inputs block creation; do not infer approval from a skipped review or from an earlier ticket context.
 
@@ -35,18 +35,18 @@ For `candidate` or `ambiguous`, ask the user to select and confirm a supported t
 
 2. **Detect the ticketing system.** Invoke the `detect-ticketing-system` skill. Apply Detection Result Handling. Do not call a backend until the supported target is confirmed by the user. If the selected target has a known body limit, compare it with the complete rendered Epic body and stop before any creation if the body is too large; ask the user for an authorised alternative.
 
-3. **Decompose the design.** Apply the tier mapping, grouping, D2 and sizing rules in `../_shared/tickets.md`. Preserve the approved scope, dependencies and ownership boundaries; do not broaden multiple requested tickets.
+3. **Decompose the design.** Apply the tier mapping, grouping, D2 and sizing rules in `../_shared/ticket-creation.md`. Preserve the approved scope, dependencies and ownership boundaries; do not broaden multiple requested tickets.
 
-4. **Draft the Epic.** Follow the Epic content and provenance requirements in `../_shared/tickets.md`. For a real ticketing system, the `## Tickets` section is a human-readable index; native parent-child relationships are created through the selected system's API. Use the Markdown fallback format from the shared rules when no system is available.
+4. **Draft the Epic.** Follow the Epic content and provenance requirements in `../_shared/tickets.md` and `../_shared/ticket-creation.md`. For a real ticketing system, the `## Tickets` section is a human-readable index; native parent-child relationships are created through the selected system's API. Use the Markdown fallback format from the creation rules when no system is available.
 
-5. **Draft child tickets.** Follow the canonical Story and Task content requirements in `../_shared/tickets.md`. Validate each Story before creation and refuse any Story that contains `## Design` or design content.
+5. **Draft child tickets.** Follow the canonical Story and Task content requirements in `../_shared/ticket-creation.md`. Validate each Story before creation and refuse any Story that contains `## Design` or design content.
 
-6. **Order the tickets.** Present the order using `../_shared/tickets.md` and the approved dependency/wave plan. Keep multiple requested ticket scopes and ownership boundaries explicit; do not impose serial execution where parallel work is permitted.
+6. **Order the tickets.** Present the order using `../_shared/ticket-creation.md` and the approved dependency/wave plan. Keep multiple requested ticket scopes and ownership boundaries explicit; do not impose serial execution where parallel work is permitted.
 
 7. **Create the epic, then the children.** Create in this order so each level can reference its parent:
 
    1. Create the **Epic** first.
-   2. Create each **Story** next, attaching it to the Epic via the system's parent mechanism. Apply the tier marker per `skills/_shared/tickets.md`'s Tier Markers section.
+   2. Create each **Story** next, attaching it to the Epic via the system's parent mechanism. Apply the tier marker per `../_shared/tickets.md`'s Tier Markers section.
    3. Create each **Task** next, attaching it to its parent (Story if grouped, Epic if flat). Apply the tier marker.
 
    Use the API appropriate to the detected system (see "Per-System Creation" below).
@@ -79,7 +79,7 @@ For `candidate` or `ambiguous`, ask the user to select and confirm a supported t
 With GitHub MCP tools (preferred):
 
 1. Use `issue_write` to create the Epic, each Story (if any), and each Task. Apply tier labels at creation: `tier:epic`, `tier:story`, `tier:task` (use `get_label` and create labels if missing).
-2. Include matching textual parent references in Story and Task bodies when creating them. Use `sub_issue_write` once for Epic -> Story, then once for Story -> Task, to try Epic -> Story -> Task. Apply the exact degradation in `skills/_shared/tickets.md`'s GitHub Relationship Degradation section. If Task-to-Story is explicitly rejected, keep the successful Epic-to-Story relationship and give the Task no native parent; its body already contains `Part of #<story>, Epic: #<epic>`. Never give a Story-grouped Task a native Epic parent. If Epic-to-Story is explicitly rejected, use textual parent references throughout and create no native parent relationships. For a flat Epic and Tasks, include `Part of #<epic>` in each Task body at creation and attempt each Epic-to-Task relationship at most once; if a flat Epic-to-Task relationship is explicitly rejected, give that Task no native parent. Do not retry rejected edges, reparent successful children, or delete successful links. If an outcome is uncertain, stop further ticket creation and relationship writes, then report the exact operation and partial state without retrying.
+2. Include matching textual parent references in Story and Task bodies when creating them. Use `sub_issue_write` once for Epic -> Story, then once for Story -> Task, to try Epic -> Story -> Task. Apply the exact degradation in `../_shared/ticket-creation.md`'s GitHub Relationship Degradation section. If Task-to-Story is explicitly rejected, keep the successful Epic-to-Story relationship and give the Task no native parent; its body already contains `Part of #<story>, Epic: #<epic>`. Never give a Story-grouped Task a native Epic parent. If Epic-to-Story is explicitly rejected, use textual parent references throughout and create no native parent relationships. For a flat Epic and Tasks, include `Part of #<epic>` in each Task body at creation and attempt each Epic-to-Task relationship at most once; if a flat Epic-to-Task relationship is explicitly rejected, give that Task no native parent. Do not retry rejected edges, reparent successful children, or delete successful links. If an outcome is uncertain, stop further ticket creation and relationship writes, then report the exact operation and partial state without retrying.
 3. Tier labels remain mandatory in every path.
 4. Reference dependencies in the description: "Depends on #N".
 
@@ -99,7 +99,7 @@ With Atlassian MCP tools:
 
 1. `getVisibleJiraProjects` to find the target project. If more than one is visible, use {{ASK_USER_QUESTION_TOOL}} to ask the user which.
 2. `getJiraProjectIssueTypesMetadata` to confirm available issue types (Epic, Story, Task, Sub-task).
-3. `createJiraIssue` for the Epic first, then each Story (if any), then each Task. The native issue type **is** the tier marker per `skills/_shared/tickets.md` (no separate label needed).
+3. `createJiraIssue` for the Epic first, then each Story (if any), then each Task. The native issue type **is** the tier marker per `../_shared/tickets.md` (no separate label needed).
 4. Use the native `epic` and `parent` fields to attach Stories to the Epic and Tasks to their parent Story or Epic.
 5. `createIssueLink` for any cross-Task dependency links beyond the parent relationship.
 
@@ -121,11 +121,11 @@ With Linear MCP tools. Use {{ASK_USER_QUESTION_TOOL}} to ask the user for team a
 
 Use Issue + sub-issue + sub-issue, applying Linear tier markers from `../_shared/tickets.md`. **Do not** map Epic to Linear Project: Project is a different lifecycle concept and conflating it would break recovery.
 
-Attempt the two-level nest first. If Linear's API rejects the nested shape, use the degraded two-tier representation in `../_shared/tickets.md`. The skill **MUST** document this degradation in the Step 9 report to the user.
+Attempt the two-level nest first. If Linear's API rejects the nested shape, use the degraded two-tier representation in `../_shared/ticket-creation.md` and Story label in `../_shared/tickets.md`. The skill **MUST** document this degradation in the Step 9 report to the user.
 
 ### Markdown Fallback
 
-When `detect-ticketing-system` returns "none" and the user requested ticket creation, write one permanent structured Markdown deliverable per Epic at the project root or a user-specified location. It is not a temporary workflow artefact, so never register or delete it during workflow clean-up. Follow the durable Epic structure and heading markers defined in `../_shared/tickets.md`. The file is the durable Epic equivalent; `work-on-ticket` can read it when the user references a Task.
+When `detect-ticketing-system` returns "none" and the user requested ticket creation, write one permanent structured Markdown deliverable per Epic at the project root or a user-specified location. It is not a temporary workflow artefact, so never register or delete it during workflow clean-up. Follow the durable Epic structure in `../_shared/ticket-creation.md` and heading markers in `../_shared/tickets.md`. The file is the durable Epic equivalent; `work-on-ticket` can read it when the user references a Task.
 
 ## Closing the Loop
 
