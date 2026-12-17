@@ -1,7 +1,7 @@
 set -uo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+SCRIPT_DIR="$(cd -P "$(dirname "$0")" && pwd -P)"
+REPO_ROOT="$(cd -P "$SCRIPT_DIR/.." && pwd -P)"
 TEMP_PARENT="${TMPDIR:-/tmp}"
 TEST_TMP="$(mktemp -d "${TMPDIR:-/tmp}/elelem-workflow-continuation.XXXXXX")" || {
   printf '[FAIL] temporary_directory: could not create test directory\n' >&2
@@ -9,6 +9,48 @@ TEST_TMP="$(mktemp -d "${TMPDIR:-/tmp}/elelem-workflow-continuation.XXXXXX")" ||
 }
 trap '[[ -n "${TEST_TMP:-}" && "$TEST_TMP" == "$TEMP_PARENT"/* ]] && rm -rf -- "$TEST_TMP"' EXIT
 export TMPDIR="$TEST_TMP"
+
+BASELINE_COMMIT=88daa5d362581225d75b3540e2f83e8f38c20167
+BASELINE_ROOT=""
+if [[ "${1:-}" == "--compare-baseline" ]]; then
+  export GIT_NO_LAZY_FETCH=1
+  export GIT_ALLOW_PROTOCOL=
+  repository_root="$(git -C "$REPO_ROOT" rev-parse --show-toplevel 2>/dev/null)" || repository_root=""
+  if [[ -z "$repository_root" ]]; then
+    printf '[FAIL] missing baseline commit %s; offline comparison unavailable\n' "$BASELINE_COMMIT" >&2
+    exit 1
+  fi
+  if [[ "$(cd -P "$repository_root" && pwd -P)" != "$REPO_ROOT" ]]; then
+    printf '[FAIL] script root is not the repository root; offline comparison unavailable\n' >&2
+    exit 1
+  fi
+  configuration_status=0
+  (unset GIT_CONFIG; git -C "$REPO_ROOT" config --get-regexp \
+    '^(extensions\.partialclone|remote\..*\.promisor|remote\..*\.partialclonefilter)$' >/dev/null 2>&1) || configuration_status=$?
+  case "$configuration_status" in
+    0)
+      printf '[FAIL] partial or promisor configuration prevents offline comparison\n' >&2
+      exit 1 ;;
+    1) ;;
+    *)
+      printf '[FAIL] could not verify partial clone configuration; offline comparison unavailable\n' >&2
+      exit 1 ;;
+  esac
+  if ! git -C "$REPO_ROOT" cat-file -e "${BASELINE_COMMIT}^{commit}" 2>/dev/null; then
+    printf '[FAIL] missing baseline commit %s; offline comparison unavailable\n' "$BASELINE_COMMIT" >&2
+    exit 1
+  fi
+  BASELINE_ROOT="$TEST_TMP/baseline"
+  mkdir -p "$BASELINE_ROOT"
+  if ! git -C "$REPO_ROOT" archive "$BASELINE_COMMIT" skills | tar -x -C "$BASELINE_ROOT"; then
+    printf '[FAIL] could not extract baseline commit %s\n' "$BASELINE_COMMIT" >&2
+    exit 1
+  fi
+elif [[ $# -ne 0 ]]; then
+  printf 'Usage: bash %s [--compare-baseline]\n' "$0" >&2
+  exit 2
+fi
+export BASELINE_ROOT
 
 source "$REPO_ROOT/_install-common.sh"
 source "$REPO_ROOT/install-codex.sh"
@@ -64,6 +106,821 @@ test_coordinator_validates_returns_before_advancing() {
     return
   fi
   _pass "coordinator_validates_returns_before_advancing"
+}
+
+test_normal_handoff_defers_maintenance_procedure() {
+  local coordinator="$REPO_ROOT/skills/workflow-coordinator/SKILL.md"
+  local content
+  content="$(tr '\n' ' ' < "$coordinator" | tr -s '[:space:]' ' ')"
+  if ! grep -Eiq 'eligible.{0,120}READ_FILE_TOOL.{0,120}\./context-maintenance.md' <<< "$content" ||
+     grep -Fq 'Before reduction, require the recoverability checkpoint' <<< "$content"; then
+    _fail "$1" "ordinary handoff must defer the maintenance procedure until eligible"
+    return
+  fi
+  _pass "$1"
+}
+
+test_resume_defers_recovery_procedure() {
+  local coordinator="$REPO_ROOT/skills/workflow-coordinator/SKILL.md"
+  local artifacts="$REPO_ROOT/skills/_shared/workflow-artifacts.md"
+  local content shared
+  content="$(tr '\n' ' ' < "$coordinator" | tr -s '[:space:]' ' ')"
+  shared="$(tr '\n' ' ' < "$artifacts" | tr -s '[:space:]' ' ')"
+  if ! grep -Eiq 'cross-session.{0,160}READ_FILE_TOOL.{0,120}\.\./_shared/workflow-recovery.md' <<< "$content" ||
+     ! grep -Eiq 'resume.{0,160}READ_FILE_TOOL.{0,120}\./workflow-recovery.md' <<< "$shared" ||
+     grep -Fq 'On resume, compare current contents with the original baseline plus checkpoints.' <<< "$shared"; then
+    _fail "$1" "resume must defer recovery details to the installed relative procedure"
+    return
+  fi
+  _pass "$1"
+}
+
+test_recovery_route_excludes_ordinary_handoff() {
+  local content
+  content="$(tr '\n' ' ' < "$REPO_ROOT/skills/_shared/workflow-artifacts.md" | tr -s '[:space:]' ' ')"
+  if ! grep -Eiq 'reconstructing.{0,80}interrupted.{0,40}cross-session.{0,150}workflow-recovery\.md' <<< "$content" ||
+     ! grep -Eiq 'ordinary in-session handoff.{0,100}fresh approval validation.{0,100}(do not|does not|without)' <<< "$content"; then
+    _fail "$1" "ordinary handoffs and fresh approval validation must not trigger reconstruction"
+    return
+  fi
+  _pass "$1"
+}
+
+test_confirmed_compaction_rejects_missing_recovery() {
+  local content mutated target
+  content="$(tr '\n' ' ' < "$REPO_ROOT/skills/workflow-coordinator/context-maintenance.md" | tr -s '[:space:]' ' ')"
+  target='`../_shared/workflow-recovery.md`'
+  mutated="${content/"$target"/REMOVED}"
+  if ! _confirmed_compaction_guard "$content" || _confirmed_compaction_guard "$mutated"; then
+    _fail "$1" "confirmed branch must read recovery independently of the manual branch"
+    return
+  fi
+  mutated="${content/"do not advance the dependent transition"/REMOVED}"
+  if ! _pending_compaction_guard "$content" || _pending_compaction_guard "$mutated"; then
+    _fail "$1" "pending native acceptance must block the dependent transition"
+    return
+  fi
+  _pass "$1"
+}
+
+_confirmed_compaction_guard() {
+  local content="$1" branch
+  [[ "$content" == *"After confirmed completion,"* ]] || return 1
+  branch="${content#*After confirmed completion,}"
+  branch="${branch%%Completion and measured reduction*}"
+  grep -Eiq 'READ_FILE_TOOL.{0,100}\.\./_shared/workflow-recovery\.md' <<< "$branch"
+}
+
+_pending_compaction_guard() {
+  local content="$1" branch
+  [[ "$content" == *"Await the native completion signal;"* && "$content" == *"After confirmed completion,"* ]] || return 1
+  branch="${content#*Await the native completion signal;}"
+  branch="${branch%%After confirmed completion,*}"
+  grep -Eiq 'accepted native operation is pending.{0,80}do not advance the dependent transition' <<< "$branch"
+}
+
+test_nested_export_does_not_borrow_parent_git() {
+  local parent="$TEST_TMP/git-parent" export_root="$TEST_TMP/git-parent/export"
+  local output status=0
+  mkdir -p "$export_root/_tests" "$parent/bin"
+  cp "$REPO_ROOT/_tests/run_workflow_continuation_tests.sh" "$export_root/_tests/"
+  cat > "$parent/bin/git" <<'SH'
+#!/bin/sh
+case "$3" in
+  rev-parse) printf '%s\n' "$STUB_PARENT" ;;
+  cat-file|archive|fetch) printf '%s\n' "$3" >> "$STUB_LOG"; exit 1 ;;
+  *) exit 1 ;;
+esac
+SH
+  chmod +x "$parent/bin/git"
+  output="$(PATH="$parent/bin:$PATH" STUB_PARENT="$parent" STUB_LOG="$parent/object-access" \
+    bash "$export_root/_tests/run_workflow_continuation_tests.sh" --compare-baseline 2>&1)" || status=$?
+  if (( status == 0 )) || [[ "$output" != *"script root is not the repository root"* ]] ||
+     [[ -e "$parent/object-access" ]]; then
+    _fail "$1" "nested export did not reject the parent repository before comparison"
+    return
+  fi
+  _pass "$1"
+}
+
+test_nested_export_exercises_history_free_checkout() {
+  local root="$TEST_TMP/nested-history-free"
+  mkdir -p "$root/bin" "$root/fixture"
+  printf '#!/bin/sh\nexit 1\n' > "$root/bin/git"
+  chmod +x "$root/bin/git"
+  if ! (
+    local TEST_TMP="$root/fixture" case_result_count=0 case_result_status=""
+    PATH="$root/bin:$PATH" test_nested_export_does_not_borrow_parent_git "$1"
+    [[ "$case_result_status" == PASS && -f "$TEST_TMP/git-parent/export/_tests/run_workflow_continuation_tests.sh" ]]
+  ); then
+    _fail "$1" "nested export test did not exercise a fixture without repository history"
+    return
+  fi
+  _pass "$1"
+}
+
+_prepare_comparison_stub() {
+  local root="$1"
+  mkdir -p "$root/bin" "$root/repo/_tests"
+  cp "$REPO_ROOT/_tests/run_workflow_continuation_tests.sh" "$root/repo/_tests/"
+  cat > "$root/bin/git" <<'SH'
+#!/bin/sh
+case "$3" in
+  rev-parse) printf '%s\n' "$STUB_REPO" ;;
+  config)
+    printf 'config\n' >> "$STUB_LOG"
+    case "$STUB_CONFIG" in
+      clean) exit 1 ;;
+      error) exit 2 ;;
+      *) printf '%s\n' "$STUB_CONFIG" ;;
+    esac ;;
+  cat-file)
+    printf 'cat-file\n' >> "$STUB_LOG"
+    if [ "$STUB_OBJECT" = missing ]; then
+      if [ "${GIT_NO_LAZY_FETCH:-}" != 1 ] || [ "${GIT_ALLOW_PROTOCOL+x}" != x ] || [ -n "$GIT_ALLOW_PROTOCOL" ]; then
+        printf 'fetch\n' >> "$STUB_LOG"
+      fi
+      exit 1
+    fi ;;
+  archive)
+    printf 'archive\n' >> "$STUB_LOG"
+    if [ "${GIT_NO_LAZY_FETCH:-}" != 1 ] || [ "${GIT_ALLOW_PROTOCOL+x}" != x ] || [ -n "$GIT_ALLOW_PROTOCOL" ]; then
+      printf 'fetch\n' >> "$STUB_LOG"
+    fi
+    exit 1 ;;
+  fetch) printf 'fetch\n' >> "$STUB_LOG"; exit 1 ;;
+  *) exit 1 ;;
+esac
+SH
+  chmod +x "$root/bin/git"
+}
+
+test_partial_clone_rejects_before_object_access() {
+  local root config output status
+  local configurations=(
+    'extensions.partialclone origin'
+    'remote.origin.promisor true'
+    'remote.origin.partialclonefilter blob:none'
+  )
+  local index=0
+  for config in "${configurations[@]}"; do
+    root="$TEST_TMP/promisor-$index"
+    _prepare_comparison_stub "$root"
+    status=0
+    output="$(PATH="$root/bin:$PATH" STUB_REPO="$root/repo" STUB_LOG="$root/log" \
+      STUB_CONFIG="$config" STUB_OBJECT=present \
+      bash "$root/repo/_tests/run_workflow_continuation_tests.sh" --compare-baseline 2>&1)" || status=$?
+    if (( status == 0 )) || [[ "$output" != *"partial or promisor"* ]] ||
+       [[ ! -f "$root/log" ]] || grep -Eq 'cat-file|archive|fetch' "$root/log"; then
+      _fail "$1" "$config did not block before object access"
+      return
+    fi
+    (( index++ )) || true
+  done
+  _pass "$1"
+}
+
+test_unreadable_clone_configuration_blocks_before_object_access() {
+  local root="$TEST_TMP/promisor-config-error" output status=0
+  _prepare_comparison_stub "$root"
+  output="$(PATH="$root/bin:$PATH" STUB_REPO="$root/repo" STUB_LOG="$root/log" \
+    STUB_CONFIG=error STUB_OBJECT=present \
+    bash "$root/repo/_tests/run_workflow_continuation_tests.sh" --compare-baseline 2>&1)" || status=$?
+  if (( status == 0 )) || [[ "$output" != *"could not verify partial clone configuration"* ]] ||
+     [[ ! -f "$root/log" ]] || grep -Eq 'cat-file|archive|fetch' "$root/log"; then
+    _fail "$1" "unreadable clone configuration did not block before object access"
+    return
+  fi
+  _pass "$1"
+}
+
+test_resolved_root_missing_commit_rejects_before_archive() {
+  local root="$TEST_TMP/resolved-missing-commit" output status=0
+  _prepare_comparison_stub "$root"
+  output="$(PATH="$root/bin:$PATH" STUB_REPO="$root/repo" STUB_LOG="$root/log" \
+    STUB_CONFIG=clean STUB_OBJECT=missing GIT_NO_LAZY_FETCH=0 GIT_ALLOW_PROTOCOL=https \
+    bash "$root/repo/_tests/run_workflow_continuation_tests.sh" --compare-baseline 2>&1)" || status=$?
+  if (( status == 0 )) || [[ "$output" != *"missing baseline commit $BASELINE_COMMIT"* ]] ||
+     [[ ! -f "$root/log" ]] || ! grep -Fxq cat-file "$root/log" || grep -Eq 'archive|fetch' "$root/log"; then
+    _fail "$1" "missing commit must be rejected at the resolved root before archive"
+    return
+  fi
+  _pass "$1"
+}
+
+test_archive_missing_objects_cannot_trigger_lazy_fetch() {
+  local root="$TEST_TMP/archive-missing-objects" output status=0
+  _prepare_comparison_stub "$root"
+  output="$(PATH="$root/bin:$PATH" STUB_REPO="$root/repo" STUB_LOG="$root/log" \
+    STUB_CONFIG=clean STUB_OBJECT=present GIT_NO_LAZY_FETCH=0 GIT_ALLOW_PROTOCOL=https \
+    bash "$root/repo/_tests/run_workflow_continuation_tests.sh" --compare-baseline 2>&1)" || status=$?
+  if (( status == 0 )) || [[ "$output" != *"could not extract baseline commit"* ]] ||
+     [[ ! -f "$root/log" ]] || ! grep -Fxq cat-file "$root/log" ||
+     ! grep -Fxq archive "$root/log" || grep -Fxq fetch "$root/log"; then
+    _fail "$1" "missing archive objects were not constrained to offline failure"
+    return
+  fi
+  _pass "$1"
+}
+
+test_comparison_rejects_unresolved_root_before_object_probe() {
+  local root="$TEST_TMP/unresolved-root" output status=0
+  mkdir -p "$root/bin" "$root/export/_tests"
+  cp "$REPO_ROOT/_tests/run_workflow_continuation_tests.sh" "$root/export/_tests/"
+  cat > "$root/bin/git" <<'SH'
+#!/bin/sh
+case " $* " in
+  *" rev-parse --show-toplevel "*) exit 1 ;;
+  *" cat-file "*) printf 'called\n' > "$GIT_OBJECT_PROBE"; exit 1 ;;
+esac
+exit 1
+SH
+  chmod +x "$root/bin/git"
+  output="$(PATH="$root/bin:$PATH" GIT_OBJECT_PROBE="$root/object-probed" \
+    bash "$root/export/_tests/run_workflow_continuation_tests.sh" --compare-baseline 2>&1)" || status=$?
+  if (( status == 0 )) || [[ -e "$root/object-probed" ]] ||
+     [[ "$output" != *"missing baseline commit $BASELINE_COMMIT"* ]]; then
+    _fail "$1" "an unresolved repository root must stop before the object probe"
+    return
+  fi
+  _pass "$1"
+}
+
+test_deferred_maintenance_remains_separate_from_noop() {
+  local content
+  content="$(tr '\n' ' ' < "$REPO_ROOT/skills/workflow-coordinator/SKILL.md" | tr -s '[:space:]' ' ')"
+  if ! grep -Eiq 'deferred.{0,120}active tasks or callbacks.{0,120}uncertain external side effects.{0,120}unsettled inputs' <<< "$content" ||
+     ! grep -Eiq 'no-op.{0,100}no meaningful history.{0,100}not a failure' <<< "$content" ||
+     ! grep -Eiq 'no-op.{0,180}(without|does not|no).{0,50}(load|read).{0,50}context-maintenance' <<< "$content"; then
+    _fail "$1" "unsafe or empty handoffs must not load the maintenance procedure"
+    return
+  fi
+  _pass "$1"
+}
+
+test_missing_on_demand_procedure_blocks_dependent_action() {
+  local content
+  content="$(tr '\n' ' ' < "$REPO_ROOT/skills/workflow-coordinator/SKILL.md" | tr -s '[:space:]' ' ')"
+  if ! grep -Eiq '(missing|inaccessible).{0,100}(procedure|helper).{0,100}blocks?.{0,100}(dependent|affected)' <<< "$content" ||
+     ! grep -Eiq 'no.{0,50}(checkout|fallback)' <<< "$content"; then
+    _fail "$1" "missing installed procedures must block dependent action without fallback"
+    return
+  fi
+  _pass "$1"
+}
+
+test_stale_approval_remains_an_ordinary_gate() {
+  local content
+  content="$(tr '\n' ' ' < "$REPO_ROOT/skills/_shared/workflow-artifacts.md" | tr -s '[:space:]' ' ')"
+  if ! grep -Eiq 'Never accept a stale approval.{0,160}Every phase' <<< "$content" ||
+     ! grep -Eiq 'unexpected changes.{0,160}approval or readiness reassessment' <<< "$content"; then
+    _fail "$1" "ordinary state policy must reject stale approval and reassess drift"
+    return
+  fi
+  _pass "$1"
+}
+
+test_conditional_procedure_contract() {
+  local name="$1" caller="$2" link="$3" owner="$4" pattern="$5" content
+  content="$(tr '\n' ' ' < "$REPO_ROOT/$caller" | tr -s '[:space:]' ' ')"
+  if ! grep -Fq "$link" <<< "$content"; then
+    _fail "$name" "the qualifying route does not read $link"
+    return
+  fi
+  if [[ ! -r "$REPO_ROOT/$owner" ]]; then
+    _fail "$name" "the qualifying procedure for $link is not available"
+    return
+  fi
+  content="$(tr '\n' ' ' < "$REPO_ROOT/$owner" | tr -s '[:space:]' ' ')"
+  if ! grep -Eiq "$pattern" <<< "$content"; then
+    _fail "$name" "$owner lacks the qualifying-route safeguard: $pattern"
+    return
+  fi
+  _pass "$name"
+}
+
+test_comparison_rejects_missing_baseline() {
+  local export_root="$TEST_TMP/export" output status=0
+  mkdir -p "$export_root/_tests"
+  cp "$REPO_ROOT/_tests/run_workflow_continuation_tests.sh" "$export_root/_tests/"
+  output="$(bash "$export_root/_tests/run_workflow_continuation_tests.sh" --compare-baseline 2>&1)" || status=$?
+  if (( status == 0 )) || [[ "$output" != *"missing baseline commit $BASELINE_COMMIT"* ]]; then
+    _fail "$1" "exported comparison must fail specifically for the missing immutable baseline: $output"
+    return
+  fi
+  _pass "$1"
+}
+
+test_scenario_source_trace() {
+  local output
+  if ! output="$(python3 - "$REPO_ROOT" "$TEST_TMP" 2>&1 <<'PY'
+import hashlib
+import os
+import re
+import shutil
+import sys
+from pathlib import Path
+
+root, temporary = map(Path, sys.argv[1:])
+coordinator = "skills/workflow-coordinator/SKILL.md"
+artifacts = "skills/_shared/workflow-artifacts.md"
+evidence = "skills/_shared/phase-evidence.md"
+research = "skills/research/SKILL.md"
+discovery = "skills/_shared/project-context-discovery.md"
+briefs = "skills/_shared/task-briefs.md"
+helpers = {"skills/workflow-coordinator/context-maintenance.md", "skills/_shared/workflow-recovery.md"}
+
+clauses = {
+    coordinator: [
+        ("Load and apply `../_shared/phase-evidence.md` at entry, transitions, handover, resume, reuse and execution.", "entry"),
+        ("Before dispatching an agent, read `../_shared/subagent-dispatch.md` and verify the required model and routing capability as described there.", "inactive"),
+        ("Research with the `research` skill (`../research/SKILL.md`).", "handoff"),
+        ("Independent design review with the `design-review` skill (`../design-review/SKILL.md`).", "inactive"),
+        ("Implementation Planning with `implementation-planning` (`../implementation-planning/SKILL.md`), including independent blueprint review and reconciliation of its findings.", "inactive"),
+        ("Wave planning with the `wave-planning` skill (`../wave-planning/SKILL.md`).", "inactive"),
+        ("Execute approved tasks using the `subagent-driven-development` skill (`../subagent-driven-development/SKILL.md`).", "inactive"),
+        ("Before validating a cumulative final reviewer result, load and apply `../_shared/code-review.md`.", "inactive"),
+        ("Apply separate preparation, review and approval skips only under `../_shared/phase-evidence.md`.", "inactive"),
+        ("Before recording or using state, load and apply `../_shared/workflow-artifacts.md` for paths, state fields, baseline, resumption, ignore setup and safe clean-up.", "entry"),
+        ("Follow `../_shared/workflow-artifacts.md` for checkpoint evidence and resume handling.", "reference"),
+        ("After recording the validated result, load and apply `../_shared/task-briefs.md` before constructing only the next phase's necessary inputs, then assess safe native context maintenance below before invoking that phase.", "handoff"),
+        ("Before classifying blocker scope or continuing work, load and apply `../_shared/subagent-dispatch.md` for containment and recovery.", "inactive"),
+        ("Delegated isolation follows `../_shared/subagent-dispatch.md`; invoking a skill is not a reset.", "inactive"),
+        ("Before reduction, require the recoverability checkpoint in `../_shared/workflow-artifacts.md` and valid original provenance under `../_shared/phase-evidence.md`.", "inactive"),
+        ("Reuse capability checks only under the unchanged-harness rule in `../_shared/subagent-dispatch.md`.", "inactive"),
+        ("Record the outcome and provenance in the existing phase entry as specified by `../_shared/phase-evidence.md`.", "inactive"),
+        ("Before consuming a wave schedule or readiness-review skip, load and apply `../_shared/wave-readiness.md`.", "inactive"),
+        ("If the user explicitly authorised skipping only that review, record its status as `SKIPPED` and require the executor to confirm the complete planner-checked schedule and all ownership, dependency, resource, input and capacity constraints from `../_shared/wave-readiness.md`; a skipped review is not `READY`.", "inactive"),
+        ("Load and apply `../_shared/workflow-artifacts.md` for task and wave state, accepted checkpoints and resume.", "inactive"),
+        ("Before continuing after a blocker, load and apply `../_shared/subagent-dispatch.md` for containment and eligible independent work.", "inactive"),
+        ("Apply the safety contract in `../_shared/workflow-artifacts.md`.", "inactive"),
+        ("On cross-session resumption or interrupted work, use `{{READ_FILE_TOOL}}` to read `../_shared/workflow-recovery.md` relative to this loaded coordinator before the affected action.", "inactive"),
+        ("When eligible compaction needs assessment or action, use `{{READ_FILE_TOOL}}` to read `./context-maintenance.md` relative to this loaded coordinator.", "inactive"),
+    ],
+    artifacts: [
+        ("- Before recording or consuming an implementation selection, load `./task-briefs.md` and apply its nested implementation selection record.", "inactive"),
+        ("Before recording phase evidence, load and apply `./phase-evidence.md`.", "entry"),
+        ("Follow `./phase-evidence.md` for the concise maintenance record; do not create another ledger, transcript dump or per-phase artefact family.", "inactive"),
+        ("On selection resume, load the nested selection record from `task-briefs.md`.", "inactive"),
+        ("Apply `./phase-evidence.md` before reusing or resuming any blueprint-dependent work.", "inactive"),
+        ("For compaction, use `{{READ_FILE_TOOL}}` to read `../workflow-coordinator/context-maintenance.md` relative to this loaded artefact procedure.", "inactive"),
+        ("On resume, when reconstructing interrupted or cross-session state, use `{{READ_FILE_TOOL}}` to read `./workflow-recovery.md` relative to this loaded artefact procedure before the affected action.", "inactive"),
+    ],
+    evidence: [
+        ("Phase skills own their procedures; `./workflow-artifacts.md` owns persistence.", "reference"),
+    ],
+    research: [
+        ("Before dispatching a researcher, read `../_shared/subagent-dispatch.md` at execution time and verify model availability and routing separately.", "inactive"),
+        ("Before repository discovery, read `../_shared/project-context-discovery.md` using `{{READ_FILE_TOOL}}`, relative to the directory of the actually loaded Research skill.", "handoff"),
+        ("Apply `../_shared/phase-evidence.md` to preserve Research procedure and user-direction provenance.", "handoff"),
+    ],
+    discovery: [
+        ("When Atlassian MCP is available and this activation check has not found an explicit disable, resolve `./confluence-discovery.md` relative to the directory of the actually loaded `project-context-discovery.md`, not the current working directory or repository checkout.", "inactive"),
+    ],
+    briefs: [
+        ("Before dispatch, load and apply `subagent-dispatch.md`.", "inactive"),
+        ("The separate final pruning brief supplies the full frozen union and safety evidence under `test-pruning.md`; it is not an ordinary implementation handoff requirement.", "inactive"),
+        ("Before recording returned task state, load and apply `workflow-artifacts.md`.", "inactive"),
+        ("Load and apply `subagent-dispatch.md` to classify blockers, contain their impact and resume eligible work.", "inactive"),
+    ],
+}
+reference = re.compile(r"\x60((?:\.\.?/)?[\w./-]+\.md)\x60|(?<![\w./\x60<])((?:\.\.?/)[\w./-]+\.md|[\w-]+\.md)(?![\w-])")
+state_files = {"workflow.md", "research.md", "plan.md", "blueprint.md", "waves.md"}
+updated_state_read = "Read the updated `workflow.md` before invoking Planning."
+directive_pattern = re.compile(r"(?<![\w-])(?:read|load|apply)(?![\w-])", re.IGNORECASE)
+negation_pattern = re.compile(r"\b(?:do not|must not|should not|never|not a request to)\s+(?:recursively\s+)?(?:read|load|apply)\b", re.IGNORECASE)
+noun_pattern = re.compile(r"\b(?:the|a|an|this|that)\s+(?:read|load)\b", re.IGNORECASE)
+nonfile_clauses = {
+    coordinator: {
+        "External staging permissions apply only to other artefacts, never blueprint content or combined design-and-blueprint documents.",
+        "Apply explicit scoped skips only under the shared contracts.",
+    },
+    artifacts: {
+        "An ordinary in-session handoff and fresh approval validation do not require this recovery read.",
+    },
+    evidence: {
+        "Apply at entry, transitions, handover, resume, reuse and execution, not as per-tool-call checks or an additional reviewer.",
+        "Before accepting or reusing verification evidence, invoke `verification-before-completion` through `{{INVOKE_SKILL_TOOL}}` and apply its gate to the current claim and inputs.",
+    },
+    discovery: {
+        "Read short directly relevant documents fully.",
+        "For long or partially relevant documents, read the table of contents, headings, summary sections, and the sections matching the brief.",
+        "- Read short directly relevant documents fully and cite their paths.",
+        "- For long directly relevant documents, read the relevant sections fully and summarise surrounding context.",
+    },
+    briefs: {"Apply this boundary contract to phase skills as well as delegated work."},
+}
+
+def active_text(owner, text):
+    if owner == artifacts:
+        boundary = "## Clean-up contract"
+        if text.count(boundary) != 1:
+            raise ValueError(f"missing or ambiguous active boundary in {owner}: {boundary}")
+        text = text.split(boundary, 1)[0]
+        checkpoint = r"(?ms)^### Context-reduction checkpoint\n.*?(?=^#{1,3} |\Z)"
+        text, count = re.subn(checkpoint, "", text, count=1)
+        if count != 1:
+            raise ValueError(f"missing or ambiguous checkpoint boundary in {owner}")
+        return text
+    if owner == coordinator:
+        boundary = "Before consuming a wave schedule or readiness-review skip,"
+        if text.count(boundary) != 1:
+            raise ValueError(f"missing or ambiguous active boundary in {owner}: {boundary}")
+        text = text.split(boundary, 1)[0]
+        inactive_steps = r"(?ms)^2\. Planning through the selected existing `brainstorming` mode\..*?(?=^Do not use user approval as the pruning trigger|\Z)"
+        text, count = re.subn(inactive_steps, "", text, count=1)
+        if count != 1:
+            raise ValueError(f"missing or ambiguous inactive phase boundary in {owner}")
+        return text
+    if owner == briefs:
+        heading = "## Phase inputs and returns\n"
+        if text.count(heading) != 1:
+            raise ValueError(f"missing or ambiguous active section in {owner}: {heading.strip()}")
+        return text.split(heading, 1)[1].split("\n## ", 1)[0]
+    if owner == discovery:
+        marker = "If Atlassian MCP is unavailable, do not load the optional helper or emit its harness note."
+        if text.count(marker) != 1:
+            raise ValueError(f"missing or ambiguous Confluence guard in {owner}")
+        start = text.index(marker) + len(marker)
+        end = text.find("\n## ", start)
+        if end < 0:
+            raise ValueError(f"missing Confluence boundary in {owner}")
+        text = text[:start] + "\n" + text[end:]
+    inactive_sections = {
+        discovery: ("## Handling Outcomes", "### Optional Second Pass: Narrowed Revisit"),
+        evidence: ("### Context maintenance evidence",),
+    }
+    for heading in inactive_sections.get(owner, ()):
+        depth = len(heading.split(" ", 1)[0])
+        boundary = rf"(?m)^{re.escape(heading)}\n.*?(?=^#{{1,{depth}}} |\Z)"
+        text = re.sub(boundary, "", text, count=1, flags=re.DOTALL)
+    return text
+
+def sentences(text):
+    text = re.sub(r"\n[ \t]*(?=- |\d+\. )", "\n\n", text)
+    for paragraph in re.split(r"\n\s*\n", text):
+        normal = " ".join(paragraph.split())
+        normal = re.sub(r"^\d+\. ", "", normal)
+        yield from re.split(r"(?<=[.!?])\s+(?=[A-Z])", normal)
+
+def mandatory_directive(clause):
+    return bool(directive_pattern.search(noun_pattern.sub("", negation_pattern.sub("", clause))))
+
+def is_handoff_state_read(owner, clause, active):
+    if owner != coordinator or clause != updated_state_read:
+        return False
+    start = active.find("After recording the validated result,")
+    end = active.find("If the return is sufficient", start)
+    if start < 0 or end <= start:
+        return False
+    handoff = " ".join(active[start:end].split())
+    return handoff.count(clause) > 0 and handoff.count(clause) == " ".join(active.split()).count(clause)
+
+def record_fixture_events(owner, stage, content, events):
+    clauses_present = set(sentences(content))
+    rules = {
+        (coordinator, "entry"): [
+            ("ticket", "Start a workflow from a direct request or resume an existing workflow."),
+        ],
+        (artifacts, "entry"): [
+            ("workflow.md@entry", "Before taking ownership, inspect for active state with the same workflow identity."),
+        ],
+        (coordinator, "handoff"): [
+            ("workflow.md@entry", "Validate the returned scope, outcome, evidence, questions and blockers against user instructions, approval, the current phase, approved revision and relevant workflow state."),
+        ],
+        (discovery, "research"): [
+            ("README.md", "Read short directly relevant documents fully."),
+        ],
+        (evidence, "handoff"): [
+            ("research-evidence", "- Research: evidence of required dialogue, findings/options discussed and user direction, or a separately user-selected alternative with its procedure and outputs."),
+        ],
+        (briefs, "handoff"): [
+            ("research-evidence", "Supply precise artefact sections and accessible source references, including relevant approval, exact-source skips, baseline, checkpoint and evidence references."),
+        ],
+    }
+    for fixture_name, anchor in rules.get((owner, stage), ()):
+        if anchor not in clauses_present:
+            raise ValueError(f"missing fixture-read guard in {owner}: {anchor}")
+        events.append((fixture_name, owner, anchor))
+    guards = {
+        (coordinator, "entry"): ("Use `{{ASK_USER_QUESTION_TOOL}}` to resolve the task identity and any user choices.",),
+        (evidence, "handoff"): ("Before advancing, validate applicable upstream phases in order against their own procedures and the current scope, revision and current assumptions:",),
+        (briefs, "handoff"): ("Apply this boundary contract to phase skills as well as delegated work.",
+                              "Phase inputs include objective, method, scope and revision, applicable constraints, required outputs and unresolved decisions."),
+    }
+    for anchor in guards.get((owner, stage), ()):
+        if anchor not in clauses_present:
+            raise ValueError(f"missing fixture-read guard in {owner}: {anchor}")
+
+def trace(source, endpoint):
+    reached = {}
+    reads = []
+    handoff_edges = []
+    events = []
+    stage = "entry"
+
+    def visit(owner):
+        reads.append(owner)
+        if owner in reached:
+            record_fixture_events(owner, stage, active_text(owner, reached[owner].decode()), events)
+            return
+        path = source / owner
+        if not path.is_file():
+            raise ValueError(f"missing reached source: {owner}")
+        data = path.read_bytes()
+        reached[owner] = data
+        active = active_text(owner, data.decode())
+        record_fixture_events(owner, stage, active, events)
+        seen = set()
+        for clause in sentences(active):
+            references = [quoted or bare for quoted, bare in reference.findall(clause)]
+            targets = [item for item in references if item not in state_files]
+            has_directive = mandatory_directive(clause)
+            if is_handoff_state_read(owner, clause, active):
+                continue
+            if any(item in state_files for item in references) and has_directive:
+                raise ValueError(f"unclassified directive in {owner}: {clause}")
+            if not targets:
+                if has_directive and clause not in nonfile_clauses.get(owner, ()):
+                    raise ValueError(f"unclassified directive in {owner}: {clause}")
+                continue
+            if not has_directive and negation_pattern.search(clause):
+                continue
+            matches = [(known, route) for known, route in clauses.get(owner, []) if clause == known]
+            if len(matches) != 1:
+                raise ValueError(f"unclassified clause in {owner}: {clause}")
+            known, route = matches[0]
+            seen.add(known)
+            if route in ("entry", "handoff"):
+                for target in targets:
+                    resolved = (path.parent / target).resolve()
+                    try:
+                        relative = resolved.relative_to(source.resolve()).as_posix()
+                    except ValueError:
+                        raise ValueError(f"unsafe relative reference in {owner}: {target}")
+                    if owner == coordinator and route == "handoff":
+                        handoff_edges.append(relative)
+                    elif route == "entry" or endpoint == "handoff":
+                        visit(relative)
+        required = {
+            coordinator: ["Load and apply `../_shared/phase-evidence.md` at entry", "Before recording or using state, load and apply"],
+            artifacts: ["Before recording phase evidence, load and apply"],
+            research: ["Before repository discovery, read", "Apply `../_shared/phase-evidence.md`"],
+            evidence: ["Phase skills own their procedures"],
+        }.get(owner, [])
+        for anchor in required:
+            if not any(item.startswith(anchor) for item in seen):
+                raise ValueError(f"missing required clause in {owner}: {anchor}")
+        if owner == coordinator and endpoint == "handoff" and not any(
+            item.startswith("After recording the validated result, load and apply") for item in seen
+        ):
+            raise ValueError("missing handoff task-briefs clause")
+        text = " ".join(active.split())
+        guards = {
+            coordinator: ("Record `no-op` when there is no meaningful history to discard",),
+            discovery: ("If Atlassian MCP is unavailable, do not load the optional helper",),
+            evidence: ("Apply at entry, transitions, handover, resume, reuse and execution",),
+        }
+        for guard in guards.get(owner, ()):
+            if guard not in text:
+                raise ValueError(f"missing scenario guard in {owner}: {guard}")
+
+    visit(coordinator)
+    if endpoint == "handoff":
+        if handoff_edges != [research, briefs]:
+            raise ValueError(f"unexpected coordinator handoff edges: {handoff_edges}")
+        stage = "research"
+        visit(research)
+        stage = "handoff"
+        record_fixture_events(coordinator, stage, active_text(coordinator, reached[coordinator].decode()), events)
+        visit(evidence)
+        visit(artifacts)
+        visit(evidence)
+        visit(briefs)
+        active_coordinator = active_text(coordinator, reached[coordinator].decode())
+        state_read_count = list(sentences(active_coordinator)).count(updated_state_read)
+        if state_read_count:
+            if not is_handoff_state_read(coordinator, updated_state_read, active_coordinator):
+                raise ValueError(f"updated state read outside the handoff in {coordinator}")
+            events.extend(("workflow.md@handoff", coordinator, updated_state_read) for _ in range(state_read_count))
+    forbidden = helpers.intersection(reached)
+    if forbidden:
+        raise ValueError(f"ordinary route loaded deferred helper: {sorted(forbidden)}")
+    return reached, reads, events
+
+fixture = {
+    "ticket": b"Update the sample greeting.",
+    "README.md": b"The greeting is plain text.\n",
+    "research-evidence": b"The sample greeting is plain text. User selected the wording change.\n",
+}
+states = {
+    "entry": b"Workflow sample. Research active.\n",
+    "handoff": b"Workflow sample. Research satisfied. Next Planning. No blockers.\n",
+}
+
+def report(label, source, endpoint):
+    reached, reads, events = trace(source, endpoint)
+    policy = sum(len(data.split()) for data in reached.values())
+    available = dict(fixture)
+    available.update({"workflow.md@" + name: value for name, value in states.items()})
+    inputs = {name: available[name] for name, _, _ in events}
+    fixture_words = sum(len(data.split()) for data in inputs.values())
+    print(f"[TRACE] {label} {endpoint}: unique whole-file whitespace words; repeated reads listed")
+    for path, data in sorted(reached.items()):
+        print(f"[TRACE] policy {path} words={len(data.split())} sha256={hashlib.sha256(data).hexdigest()}")
+    for path, data in sorted(inputs.items()):
+        print(f"[TRACE] fixture {path} words={len(data.split())} sha256={hashlib.sha256(data).hexdigest()}")
+    for name, owner, anchor in events:
+        print(f"[TRACE] fixture read {name} via {owner}: {anchor}")
+    print(f"[TRACE] reads={' -> '.join(reads)}")
+    print(f"[TRACE] totals policy={policy} fixture={fixture_words} combined={policy + fixture_words}")
+    return policy, policy + fixture_words
+
+for endpoint in ("entry", "handoff"):
+    report("candidate", root, endpoint)
+    trace(root, endpoint)
+
+mutation = temporary / "trace-indirect"
+for owner in clauses:
+    destination = mutation / owner
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(root / owner, destination)
+dummy = mutation / "skills/_shared/workflow-recovery.md"
+dummy.write_text("Existing sentinel helper.\n")
+path = mutation / artifacts
+content = path.read_text()
+anchor = "Before recording phase evidence, load and apply `./phase-evidence.md`."
+if content.count(anchor) != 1:
+    raise SystemExit("mutation anchor missing or ambiguous")
+path.write_text(content.replace(anchor, anchor + " Before recording state, read `./workflow-recovery.md`.", 1))
+try:
+    trace(mutation, "entry")
+except ValueError as error:
+    if "unclassified clause" not in str(error) or "Before recording state, read" not in str(error):
+        raise SystemExit(f"indirect mutation failed for wrong reason: {error}")
+    print(f"[TRACE] indirect eager read rejected: {error}")
+else:
+    raise SystemExit("indirect eager read was silently ignored")
+
+probe_errors = []
+
+def changed_fixture(name, relative, before, after):
+    target = temporary / name
+    for owner in clauses:
+        destination = target / owner
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(root / owner, destination)
+    for filename in ("workflow-recovery.md", "alternate-policy.md"):
+        (target / "skills/_shared" / filename).write_text("Existing sentinel procedure.\n")
+    path = target / relative
+    text = path.read_text()
+    if text.count(before) != 1:
+        raise ValueError(f"{name}: mutation anchor is missing or ambiguous")
+    path.write_text(text.replace(before, after, 1))
+    return target
+
+def expect_trace(name, source, endpoint, should_accept):
+    try:
+        trace(source, endpoint)
+    except ValueError as error:
+        if should_accept:
+            probe_errors.append(f"{name}: inactive change rejected: {error}")
+        elif not any(reason in str(error) for reason in (
+            "unclassified clause", "unclassified directive", "ordinary route loaded deferred helper", "missing fixture-read guard"
+        )):
+            probe_errors.append(f"{name}: rejected for the wrong reason: {error}")
+    else:
+        if not should_accept:
+            probe_errors.append(f"{name}: active semantic change was accepted")
+
+active = "Before recording phase evidence, load and apply `./phase-evidence.md`."
+for spelling in ("./workflow-recovery.md", "`./workflow-recovery.md`"):
+    name = "active-bare" if not spelling.startswith("`") else "active-backticked"
+    expect_trace(name, changed_fixture(name, artifacts, active, active + f" Before recording state, read {spelling}."), "entry", False)
+    name = "inactive-bare" if not spelling.startswith("`") else "inactive-backticked"
+    heading = "## Clean-up contract"
+    expect_trace(name, changed_fixture(name, artifacts, heading, heading + f"\n\nBefore clean-up, read {spelling}."), "handoff", True)
+
+expect_trace("active-alternative-directive", changed_fixture("active-alternative-directive", artifacts,
+    active, active + " Before using state, load and apply ./alternate-policy.md."), "entry", False)
+for name, directive in (
+    ("active-no-target-load", "Before using state, load the workflow recovery procedure."),
+    ("active-no-target-apply", "Apply the workflow recovery procedure before recording phase evidence."),
+    ("active-negated-omission", "Do not forget to load the workflow recovery procedure."),
+    ("active-mixed-negation", "Do not read the archive, then load the workflow recovery procedure."),
+):
+    expect_trace(name, changed_fixture(name, artifacts, active, active + " " + directive), "entry", False)
+
+review_anchor = "`../_shared/code-review.md`. After that result"
+for endpoint in ("entry", "handoff"):
+    name = "inactive-final-review-" + endpoint
+    replacement = "`../_shared/code-review.md`. During cumulative final review, read `../_shared/workflow-recovery.md`. After that result"
+    expect_trace(name, changed_fixture(name, coordinator, review_anchor, replacement), endpoint, True)
+
+planning_anchor = "2. Planning through the selected existing `brainstorming` mode."
+expect_trace("inactive-planning-step", changed_fixture("inactive-planning-step", coordinator,
+    planning_anchor, planning_anchor + " Before Planning, load the Planning procedure."), "handoff", True)
+confluence_anchor = "Read that sibling helper before using its schema or procedure."
+expect_trace("inactive-confluence-action", changed_fixture("inactive-confluence-action", discovery,
+    confluence_anchor, confluence_anchor + " During Confluence discovery, load the external reference."), "handoff", True)
+checkpoint_heading = "### Context-reduction checkpoint"
+expect_trace("inactive-compaction-checkpoint", changed_fixture("inactive-compaction-checkpoint", artifacts,
+    checkpoint_heading, checkpoint_heading + "\n\nDuring compaction, load the checkpoint procedure."), "handoff", True)
+
+expect_trace("active-plain-prose", changed_fixture("active-plain-prose", artifacts, active,
+    active + " The read is complete and the load is stable."), "entry", True)
+handoff_anchor = "phase. Complete implementation briefs"
+negation = "Do not read the updated `workflow.md` before invoking Planning."
+negated = changed_fixture("negated-state-read", coordinator, handoff_anchor,
+    "phase. " + negation + " Complete implementation briefs")
+try:
+    _, _, negative_events = trace(negated, "handoff")
+    if any(name == "workflow.md@handoff" for name, _, _ in negative_events):
+        probe_errors.append("negated state read was counted")
+except ValueError as error:
+    probe_errors.append(f"negated-state-read: inactive read rejected: {error}")
+
+state_read = "Read the updated `workflow.md` before invoking Planning."
+explicit_read = changed_fixture("explicit-state-read", coordinator, handoff_anchor,
+    "phase. " + state_read + " Complete implementation briefs")
+try:
+    _, _, read_events = trace(explicit_read, "handoff")
+    fixture_data = dict(fixture)
+    fixture_data.update({"workflow.md@" + name: data for name, data in states.items()})
+    fixture_words = sum(len(fixture_data[name].split()) for name in {name for name, _, _ in read_events})
+    if fixture_words != 32 or not any(name == "workflow.md@handoff" and anchor == state_read for name, _, anchor in read_events):
+        probe_errors.append(f"explicit updated-state read not counted from revision bytes: {fixture_words}")
+    elif next(index for index, event in enumerate(read_events) if event[0] == "workflow.md@handoff") <= max(
+        index for index, event in enumerate(read_events) if event[1] == briefs
+    ):
+        probe_errors.append("updated-state read was reported before constructing the handoff inputs")
+except ValueError as error:
+    probe_errors.append(f"explicit-state-read: active read rejected: {error}")
+
+repeated_read = changed_fixture("repeated-state-read", coordinator, handoff_anchor,
+    "phase. " + state_read + " " + state_read + " Complete implementation briefs")
+try:
+    _, _, repeated_events = trace(repeated_read, "handoff")
+    if sum(name == "workflow.md@handoff" for name, _, _ in repeated_events) != 2:
+        probe_errors.append("repeated updated-state reads did not preserve read multiplicity")
+except ValueError as error:
+    probe_errors.append(f"repeated-state-read: active reads rejected: {error}")
+
+misplaced_read = changed_fixture("misplaced-state-read", coordinator, handoff_anchor,
+    "phase. " + state_read + " Complete implementation briefs")
+misplaced_path = misplaced_read / coordinator
+misplaced_text = misplaced_path.read_text()
+entry_anchor = "Start a workflow from a direct request or resume an existing workflow."
+if misplaced_text.count(entry_anchor) != 1:
+    raise SystemExit("misplaced-state-read: entry anchor missing or ambiguous")
+misplaced_path.write_text(misplaced_text.replace(entry_anchor, entry_anchor + " " + state_read, 1))
+expect_trace("misplaced-state-read", misplaced_read, "handoff", False)
+
+heading = "## Handling Outcomes"
+expect_trace("inactive-discovery-outcome", changed_fixture("inactive-discovery-outcome", discovery,
+    heading, heading + "\n\nBefore handling missing documents, read `./workflow-recovery.md`."), "handoff", True)
+heading = "## Dispatch constraints"
+expect_trace("inactive-task-dispatch", changed_fixture("inactive-task-dispatch", briefs,
+    heading, heading + "\n\nBefore dispatch, read `./workflow-recovery.md`."), "handoff", True)
+expect_trace("discovery-rule", changed_fixture("discovery-rule", discovery,
+    "Read short directly relevant documents fully.",
+    "Do not read short directly relevant documents."), "handoff", False)
+expect_trace("phase-input-contract", changed_fixture("phase-input-contract", briefs,
+    "Apply this boundary contract to phase skills as well as delegated work.",
+    "This boundary contract does not apply to phase skills."), "handoff", False)
+expect_trace("entry-state-inspection", changed_fixture("entry-state-inspection", artifacts,
+    "Before taking ownership, inspect for active state with the same workflow\nidentity.",
+    "Before taking ownership, do not inspect existing state."), "entry", False)
+expect_trace("handoff-state-validation", changed_fixture("handoff-state-validation", coordinator,
+    "approved revision and relevant workflow state.",
+    "approved revision without inspecting state."), "handoff", False)
+_, _, handoff_events = trace(root, "handoff")
+if any(name == "workflow.md@handoff" for name, _, _ in handoff_events):
+    probe_errors.append("written state was counted without a subsequent read or validation")
+base_fixture_data = dict(fixture)
+base_fixture_data.update({"workflow.md@" + name: data for name, data in states.items()})
+base_fixture_words = sum(len(base_fixture_data[name].split()) for name in {name for name, _, _ in handoff_events})
+if base_fixture_words != 24:
+    probe_errors.append(f"unexpected base handoff fixture words: {base_fixture_words}")
+if probe_errors:
+    raise SystemExit("\n".join(probe_errors))
+print("[TRACE] active, inactive and fixture-read mutations classified")
+print(f"[TRACE] base handoff fixture words={base_fixture_words}; explicit updated-state read fixture words={fixture_words}")
+
+baseline = os.environ.get("BASELINE_ROOT")
+if baseline:
+    for endpoint in ("entry", "handoff"):
+        old_policy, old_combined = report("baseline", Path(baseline), endpoint)
+        new_policy, new_combined = report("comparison candidate", root, endpoint)
+        if new_policy >= old_policy or new_combined >= old_combined:
+            raise SystemExit(f"{endpoint}: candidate did not reduce policy and combined words")
+PY
+  )"; then
+    _fail "$1" "$output"
+    return
+  fi
+  printf '%s\n' "$output"
+  _pass "$1"
 }
 
 test_coordinator_preserves_approval_gates() {
@@ -388,17 +1245,17 @@ context_policy_cases=(
   'isolation_capability_reuse_preserves_model_checks|skills/_shared/subagent-dispatch.md|Reuse.{0,100}isolation.{0,80}compaction.{0,160}harness, schema and configuration remain unchanged.{0,160}per-dispatch model enumeration and routing'
   'handoff_prepares_next_inputs_before_maintenance|skills/workflow-coordinator/SKILL.md|After recording.{0,100}load and apply.{0,80}task-briefs.md.{0,100}constructing.{0,100}next phase.{0,100}assess.{0,100}native context maintenance'
   'maintenance_runs_at_meaningful_settled_boundaries|skills/workflow-coordinator/SKILL.md|settled phase boundaries.{0,100}completed-phase detail.{0,180}usage metrics.{0,100}no universal threshold.{0,160}not after every tool call, question or small task return'
-  'maintenance_requires_safe_live_native_capability|skills/workflow-coordinator/SKILL.md|existing safe native control.{0,80}known current session.{0,80}authorised access.{0,80}observable completion.{0,180}SDK/API documentation alone.{0,100}live capability'
-  'maintenance_forbids_improvised_self_calls|skills/workflow-coordinator/SKILL.md|No improvised shell/API self-calls, guessed session IDs or second session owner'
+  'maintenance_requires_safe_live_native_capability|skills/workflow-coordinator/context-maintenance.md|existing safe native control.{0,80}known current session.{0,80}authorised access.{0,80}observable completion.{0,180}SDK/API documentation alone.{0,100}live capability'
+  'maintenance_forbids_improvised_self_calls|skills/workflow-coordinator/context-maintenance.md|No improvised shell/API self-calls, guessed session IDs or second session owner'
   'maintenance_distinguishes_defer_from_no_op|skills/workflow-coordinator/SKILL.md|deferred.{0,120}active tasks or callbacks.{0,120}uncertain external side effects.{0,120}unsettled inputs.{0,220}no-op.{0,80}no meaningful history.{0,100}not a failure'
-  'maintenance_waits_for_completion_before_reload|skills/workflow-coordinator/SKILL.md|When safe and supported, request native compaction automatically[.].{0,80}Request acceptance is not completion.{0,120}Await.{0,80}native completion signal.{0,100}reload only relevant current state.{0,100}validate.{0,100}ownership.{0,80}revision.{0,80}approval.{0,80}evidence'
-  'maintenance_errors_offer_manual_recovery|skills/workflow-coordinator/SKILL.md|On error or unavailable native control.{0,100}preserve the checkpoint.{0,100}pause the dependent transition.{0,100}explain the cause.{0,100}offer native manual compaction.{0,100}Do not blindly retry'
-  'manual_recovery_does_not_imply_reduction|skills/workflow-coordinator/SKILL.md|Manual recovery.{0,100}observable completion.{0,120}state validation.{0,180}unverified.{0,120}explicit authorisation for unreduced continuation.{0,100}does not skip other gates'
+  'maintenance_waits_for_completion_before_reload|skills/workflow-coordinator/context-maintenance.md|When safe and supported, request native compaction automatically[.].{0,80}Request acceptance is not completion.{0,120}Await.{0,80}native completion signal'
+  'maintenance_errors_offer_manual_recovery|skills/workflow-coordinator/context-maintenance.md|On error or unavailable native control.{0,100}preserve the checkpoint.{0,100}pause the dependent transition.{0,100}explain the cause.{0,100}offer native manual compaction.{0,100}Do not blindly retry'
+  'manual_recovery_does_not_imply_reduction|skills/_shared/workflow-recovery.md|Manual recovery.{0,100}observable completion.{0,120}state validation.{0,180}unverified.{0,120}explicit authorisation for unreduced continuation.{0,100}does not skip other gates'
   'context_maintenance_preserves_dialogue_and_fixed_policy|skills/workflow-coordinator/SKILL.md|Retain conversational primary-session phases.{0,160}coordinator or executor wholesale into nested children.{0,180}Fixed applicable instructions, tools and managed policy remain loaded'
-  'reduction_checkpoint_precedes_request|skills/_shared/workflow-artifacts.md|Before requesting.{0,80}compaction.{0,100}persist.{0,120}current revision.{0,120}original evidence.{0,100}permission references.{0,100}next action.{0,100}ownership'
-  'reduction_blocks_on_unrecoverable_drafts|skills/_shared/workflow-artifacts.md|Missing recoverable decisions, draft proposals or evidence blocks destructive reduction[.]'
-  'reduction_rejects_unapproved_design_persistence|skills/_shared/workflow-artifacts.md|Never persist an unapproved design into `plan[.]md`'
-  'reduction_respects_authorised_staging|skills/_shared/workflow-artifacts.md|Plan-mode.{0,120}authorised staging.{0,160}Do not trigger reduction requiring unauthorised recovery writes'
+  'reduction_checkpoint_precedes_request|skills/workflow-coordinator/context-maintenance.md|Before requesting.{0,80}compaction.{0,100}persist.{0,120}current revision.{0,120}original evidence.{0,100}permission references.{0,100}next action.{0,100}ownership'
+  'reduction_blocks_on_unrecoverable_drafts|skills/workflow-coordinator/context-maintenance.md|Missing recoverable decisions, draft proposals or evidence blocks destructive reduction[.]'
+  'reduction_rejects_unapproved_design_persistence|skills/workflow-coordinator/context-maintenance.md|Never persist an unapproved design into `plan[.]md`'
+  'reduction_respects_authorised_staging|skills/workflow-coordinator/context-maintenance.md|Plan-mode.{0,120}authorised staging.{0,160}Do not trigger reduction requiring unauthorised recovery writes'
   'maintenance_records_observations_not_token_claims|skills/_shared/phase-evidence.md|mechanism.{0,80}phases.{0,80}revision.{0,100}capability.{0,80}inheritance evidence.{0,120}completion reference.{0,100}error.{0,80}unavailable.{0,80}deferred.{0,80}no-op'
   'maintenance_retains_original_provenance|skills/_shared/phase-evidence.md|original evidence and permission references.{0,140}inaccessible or stale provenance.{0,100}blocks.{0,140}Skill invocation or a state-file write is not context reduction'
   'verification_validity_is_input_based|skills/verification-before-completion/SKILL.md|command.{0,100}working directory.{0,100}scope.{0,160}inputs'
@@ -423,8 +1280,8 @@ context_policy_cases=(
 
 continuation_guard_mutation_cases=(
   'handoff_rejects_missing_draft_requirement|skills/implementation-planning/SKILL.md|Return the (exact )?draft content and revision.{0,180}reconciled review verdict.{0,150}questions.{0,100}coordinator|draft content and revision'
-  'reduction_rejects_missing_recoverability_guard|skills/_shared/workflow-artifacts.md|Missing recoverable decisions, draft proposals or evidence blocks destructive reduction[.]|Missing recoverable decisions, draft proposals or evidence blocks destructive reduction.'
-  'persistence_rejects_missing_unapproved_design_guard|skills/_shared/workflow-artifacts.md|Never persist an unapproved design into `plan[.]md`|Never persist an unapproved design into `plan.md`'
+  'reduction_rejects_missing_recoverability_guard|skills/workflow-coordinator/context-maintenance.md|Missing recoverable decisions, draft proposals or evidence blocks destructive reduction[.]|Missing recoverable decisions, draft proposals or evidence blocks destructive reduction.'
+  'persistence_rejects_missing_unapproved_design_guard|skills/workflow-coordinator/context-maintenance.md|Never persist an unapproved design into `plan[.]md`|Never persist an unapproved design into `plan.md`'
 )
 
 blueprint_mutation_cases=(
@@ -458,7 +1315,14 @@ test_blueprint_contract_rejects_missing_guard() {
   _pass "$name"
 }
 
-handoff_skill_files=(verification-before-completion/SKILL.md workflow-coordinator/SKILL.md _shared/workflow-artifacts.md _shared/task-briefs.md _shared/subagent-dispatch.md _shared/phase-evidence.md research/SKILL.md brainstorming/SKILL.md brainstorming-standard/SKILL.md brainstorming-guided/SKILL.md brainstorming-committee/SKILL.md brainstorming-skip/SKILL.md design-review/SKILL.md implementation-planning/SKILL.md implementation-planning/blueprint-reviewer-prompt.md work-on-ticket/SKILL.md debugging/SKILL.md wave-planning/SKILL.md subagent-driven-development/SKILL.md dispatching-parallel-agents/SKILL.md fast-path-implementation/SKILL.md)
+handoff_skill_files=(verification-before-completion/SKILL.md workflow-coordinator/SKILL.md workflow-coordinator/context-maintenance.md _shared/workflow-recovery.md _shared/workflow-artifacts.md _shared/task-briefs.md _shared/subagent-dispatch.md _shared/phase-evidence.md research/SKILL.md brainstorming/SKILL.md brainstorming-standard/SKILL.md brainstorming-guided/SKILL.md brainstorming-committee/SKILL.md brainstorming-skip/SKILL.md design-review/SKILL.md implementation-planning/SKILL.md implementation-planning/blueprint-reviewer-prompt.md work-on-ticket/SKILL.md debugging/SKILL.md wave-planning/SKILL.md subagent-driven-development/SKILL.md dispatching-parallel-agents/SKILL.md fast-path-implementation/SKILL.md)
+
+_handoff_sources_available() {
+  local file
+  for file in "${handoff_skill_files[@]}"; do
+    [[ -r "$REPO_ROOT/skills/$file" ]] || return 1
+  done
+}
 
 _prepare_claude_install() {
   local root="$1"
@@ -469,6 +1333,7 @@ _prepare_claude_install() {
   local manifest=()
   local common_files=(workflow.md)
   local common_manifest=()
+  _handoff_sources_available || return 1
   SKILLS_SOURCE="$REPO_ROOT/skills"
   if ! _load_array CLAUDE_PLACEHOLDERS "$installer" || ! _load_array CLAUDE_SUBSTITUTIONS "$installer" || ! _load_function _skill_resolve_dst "$installer"; then
     return 1
@@ -488,6 +1353,7 @@ _prepare_opencode_install() {
   local manifest=()
   local common_files=(workflow.md)
   local common_manifest=()
+  _handoff_sources_available || return 1
   SKILLS_SOURCE="$REPO_ROOT/skills"
   if ! _load_array OPENCODE_PLACEHOLDERS "$installer" || ! _load_array OPENCODE_SUBSTITUTIONS "$installer" || ! _load_function _skill_resolve_dst "$installer"; then
     return 1
@@ -506,6 +1372,7 @@ _prepare_codex_install() {
   local common_files=(workflow.md)
   local payload="$root/AGENTS.payload"
   local agents="$root/AGENTS.md"
+  _handoff_sources_available || return 1
   SKILLS_SOURCE="$REPO_ROOT/skills"
   RULES_SOURCE="$REPO_ROOT/rules"
   mkdir -p "$root" || return 1
@@ -515,6 +1382,66 @@ _prepare_codex_install() {
   scan_no_unsubstituted_placeholders "$skills_target" || return 1
   _codex_render_agents_payload "$payload" common_files || return 1
   _codex_upsert_managed_block "$agents" "$payload" || return 1
+}
+
+test_installed_conditional_procedures_resolve_from_callers() {
+  local name="$1" harness="$2" root="$TEST_TMP/$2-conditional" output
+  if ! grep -Fq './context-maintenance.md' "$REPO_ROOT/skills/workflow-coordinator/SKILL.md" ||
+     ! grep -Fq './workflow-recovery.md' "$REPO_ROOT/skills/_shared/workflow-artifacts.md"; then
+    _fail "$name" "qualifying callers do not yet direct relative installed reads"
+    return
+  fi
+  if ! "_prepare_${harness}_install" "$root"; then
+    _fail "$name" "$harness fixture could not install the required procedures"
+    return
+  fi
+  if ! output="$(python3 - "$root/skills" 2>&1 <<'PY'
+import re
+import shutil
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+routes = [
+    ("workflow-coordinator/SKILL.md", "./context-maintenance.md", "workflow-coordinator/context-maintenance.md"),
+    ("workflow-coordinator/SKILL.md", "../_shared/workflow-recovery.md", "_shared/workflow-recovery.md"),
+    ("_shared/workflow-artifacts.md", "./workflow-recovery.md", "_shared/workflow-recovery.md"),
+    ("workflow-coordinator/context-maintenance.md", "../_shared/workflow-recovery.md", "_shared/workflow-recovery.md"),
+    ("workflow-coordinator/context-maintenance.md", "../_shared/subagent-dispatch.md", "_shared/subagent-dispatch.md"),
+    ("_shared/workflow-recovery.md", "./task-briefs.md", "_shared/task-briefs.md"),
+    ("_shared/workflow-artifacts.md", "../workflow-coordinator/context-maintenance.md", "workflow-coordinator/context-maintenance.md"),
+]
+for caller, link, expected in routes:
+    source = root / caller
+    if f"`{link}`" not in source.read_text():
+        raise SystemExit(f"missing installed route {caller}: {link}")
+    actual = (source.parent / link).resolve()
+    if actual != (root / expected).resolve() or not actual.is_file():
+        raise SystemExit(f"unresolved installed route {caller}: {link}")
+    if "{{" in actual.read_text():
+        raise SystemExit(f"unsubstituted installed procedure {expected}")
+isolated = root.parent / "missing-helper"
+shutil.copytree(root, isolated)
+missing = isolated / "_shared/workflow-recovery.md"
+missing.rename(missing.with_suffix(".unavailable"))
+caller = isolated / "_shared/workflow-artifacts.md"
+try:
+    (caller.parent / "./workflow-recovery.md").read_text()
+except FileNotFoundError:
+    guard = " ".join(caller.read_text().split()).lower()
+    if not re.search(r"missing or inaccessible procedure blocks the affected action; use no checkout or memory fallback", guard):
+        raise SystemExit("missing installed helper does not block without fallback")
+else:
+    raise SystemExit("missing helper fixture still resolves")
+if (root / "_shared/workflow-recovery.md").read_bytes() == b"":
+    raise SystemExit("original installed procedure is unexpectedly empty")
+print("all installed caller-relative routes resolve; isolated missing helper is absent")
+PY
+  )"; then
+    _fail "$name" "$output"
+    return
+  fi
+  _pass "$name"
 }
 
 test_supported_installers_deliver_workflow_continuation_policy() {
@@ -608,7 +1535,7 @@ test_installer_delivers_context_boundary_policy() {
 }
 
 
-test_installer_delivers_context_boundary_policy() {
+test_installer_delivers_sample_context_boundary_policy() {
   local name="$1" harness="$2" root requirement case_name relative pattern content
   root="$TEST_TMP/$harness-policy"
   for requirement in "${context_policy_cases[@]}"; do
@@ -681,6 +1608,22 @@ test_context_boundary_policy_self_check() {
 }
 
 test_names=(
+  normal_handoff_defers_maintenance_procedure
+  resume_defers_recovery_procedure
+  recovery_route_excludes_ordinary_handoff
+  confirmed_compaction_rejects_missing_recovery
+  nested_export_does_not_borrow_parent_git
+  nested_export_exercises_history_free_checkout
+  partial_clone_rejects_before_object_access
+  unreadable_clone_configuration_blocks_before_object_access
+  resolved_root_missing_commit_rejects_before_archive
+  archive_missing_objects_cannot_trigger_lazy_fetch
+  comparison_rejects_unresolved_root_before_object_probe
+  deferred_maintenance_remains_separate_from_noop
+  missing_on_demand_procedure_blocks_dependent_action
+  stale_approval_remains_an_ordinary_gate
+  scenario_source_trace
+  comparison_rejects_missing_baseline
   coordinator_validates_returns_before_advancing
   coordinator_preserves_approval_gates
   coordinator_pauses_for_legitimate_constraints
@@ -708,6 +1651,43 @@ for name in "${test_names[@]}"; do
   run_case "$name"
 done
 
+conditional_cases=(
+  'maintenance_blocks_unrecoverable_drafts|skills/workflow-coordinator/SKILL.md|./context-maintenance.md|skills/workflow-coordinator/context-maintenance.md|Missing recoverable decisions, draft proposals or evidence blocks destructive reduction'
+  'maintenance_rejects_unauthorised_writes|skills/workflow-coordinator/SKILL.md|./context-maintenance.md|skills/workflow-coordinator/context-maintenance.md|Plan-mode.{0,120}authorised staging.{0,160}Do not trigger reduction requiring unauthorised recovery writes'
+  'maintenance_awaits_native_completion|skills/workflow-coordinator/SKILL.md|./context-maintenance.md|skills/workflow-coordinator/context-maintenance.md|Request acceptance is not completion.{0,160}(pending|Await).{0,120}(completion|signal)'
+  'maintenance_routes_every_manual_completion_to_recovery|skills/workflow-coordinator/SKILL.md|./context-maintenance.md|skills/workflow-coordinator/context-maintenance.md|For manual action or explicit unreduced continuation.{0,100}READ_FILE_TOOL.{0,100}workflow-recovery.md'
+  'maintenance_blocks_pending_native_operation|skills/workflow-coordinator/SKILL.md|./context-maintenance.md|skills/workflow-coordinator/context-maintenance.md|accepted native operation is pending.{0,80}do not advance the dependent transition'
+  'maintenance_reads_capability_reuse_rule_when_needed|skills/workflow-coordinator/SKILL.md|./context-maintenance.md|skills/workflow-coordinator/context-maintenance.md|reuse capability checks.{0,120}READ_FILE_TOOL.{0,100}\.\./_shared/subagent-dispatch.md'
+  'recovery_validates_confirmed_compaction|skills/workflow-coordinator/context-maintenance.md|../_shared/workflow-recovery.md|skills/_shared/workflow-recovery.md|confirmed.{0,160}(ownership|revision).{0,160}approval'
+  'recovery_requires_unreduced_permission|skills/workflow-coordinator/context-maintenance.md|../_shared/workflow-recovery.md|skills/_shared/workflow-recovery.md|unverified.{0,160}explicit authorisation.{0,100}unreduced continuation'
+  'recovery_validates_explicit_unreduced_state|skills/workflow-coordinator/context-maintenance.md|../_shared/workflow-recovery.md|skills/_shared/workflow-recovery.md|Before unreduced continuation, validate ownership.{0,80}revision.{0,80}approval.{0,80}baseline.{0,80}checkpoints.{0,80}evidence'
+  'recovery_never_retries_uncertain_actions|skills/workflow-coordinator/SKILL.md|../_shared/workflow-recovery.md|skills/_shared/workflow-recovery.md|outcome is unknown.{0,160}(pause|uncertainty).{0,100}(duplicate|retry)'
+  'recovery_separates_unaccepted_changes|skills/_shared/workflow-artifacts.md|./workflow-recovery.md|skills/_shared/workflow-recovery.md|running or returned but not yet accepted.{0,180}not automatically accepted'
+  'recovery_requires_selection_consent|skills/_shared/workflow-artifacts.md|./workflow-recovery.md|skills/_shared/workflow-recovery.md|consent.{0,100}fresh route checks.{0,100}legacy pin is not evidence of consent'
+  'recovery_reads_selection_record_relative_to_owner|skills/_shared/workflow-artifacts.md|./workflow-recovery.md|skills/_shared/workflow-recovery.md|selection resume.{0,100}READ_FILE_TOOL.{0,100}\./task-briefs.md'
+  'recovery_rejects_unsafe_attribution|skills/_shared/workflow-artifacts.md|./workflow-recovery.md|skills/_shared/workflow-recovery.md|cannot safely be attributed.{0,160}stop and ask'
+)
+for requirement in "${conditional_cases[@]}"; do
+  IFS='|' read -r name caller link owner pattern <<< "$requirement"
+  if [[ ! -r "$REPO_ROOT/$caller" ]]; then
+    run_case "$name" test_context_boundary_policy "$caller" "$link"
+  else
+    run_case "$name" test_conditional_procedure_contract "$caller" "$link" "$owner" "$pattern"
+  fi
+done
+
+run_case artefact_missing_procedure_blocks_without_fallback test_context_boundary_policy \
+  skills/_shared/workflow-artifacts.md 'missing or inaccessible.{0,60}(procedure|helper).{0,60}blocks? the affected action.{0,80}no.{0,30}fallback'
+
+for harness in claude opencode codex; do
+  run_case "${harness}_installed_conditional_procedures_resolve_from_callers" test_installed_conditional_procedures_resolve_from_callers "$harness"
+done
+
+for requirement in "${context_policy_cases[@]}"; do
+  IFS='|' read -r name relative pattern <<< "$requirement"
+  run_case "$name" test_context_boundary_policy "$relative" "$pattern"
+done
+
 run_case context_boundary_helper_accepts_matching_content test_context_boundary_policy_self_check policy.md 'boundary policy present' PASS
 run_case context_boundary_helper_rejects_missing_content test_context_boundary_policy_self_check policy.md 'absent policy' FAIL
 run_case context_boundary_helper_rejects_missing_file test_context_boundary_policy_self_check absent.md 'boundary policy present' FAIL
@@ -719,8 +1699,14 @@ for requirement in "${continuation_guard_mutation_cases[@]}"; do
   run_case "$name" test_blueprint_contract_rejects_missing_guard "$relative" "$pattern" "$removed"
 done
 
+for requirement in "${blueprint_mutation_cases[@]}"; do
+  IFS='|' read -r name relative pattern removed <<< "$requirement"
+  run_case "$name" test_blueprint_contract_rejects_missing_guard "$relative" "$pattern" "$removed"
+done
+
 for harness in claude opencode codex; do
   run_case "${harness}_installer_delivers_context_boundary_policy" test_installer_delivers_context_boundary_policy "$harness"
+  run_case "${harness}_installer_delivers_sample_context_boundary_policy" test_installer_delivers_sample_context_boundary_policy "$harness"
 done
 
 printf 'Cases: %d, Passed: %d, Failed: %d\n' "$(( passed + failed ))" "$passed" "$failed"

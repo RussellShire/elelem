@@ -116,6 +116,36 @@ compliance. These scenarios were not run unless explicitly reported otherwise.
 
 ## Context boundaries and native maintenance
 
+The continuation suite's source trace is scenario accounting, not a runtime
+token measurement. It follows the fixed ticket `Update the sample greeting.`
+after scope confirmation, with no active tasks, callbacks, interrupted actions,
+nested workers, dispatch, compaction-worthy history, Atlassian MCP or fallback.
+The only discovered document is a short local README containing exactly
+`The greeting is plain text.` followed by a newline. The supplied Research
+evidence is exactly `The sample greeting is plain text. User selected the wording change.`
+followed by a newline. There is no follow-up search or user choice before the next
+phase invocation.
+
+Entry reads the coordinator, phase evidence and state artefact policy, including
+mandatory transitive reads, against workflow state `Workflow sample. Research active.`
+followed by a newline. The first ordinary Research handoff includes discovery,
+evidence validation, task briefs, the no-op decision and updated state
+`Workflow sample. Research satisfied. Next Planning. No blockers.` followed by
+a newline, stopping before invoking Planning. The validated entry state is read
+at handoff; the updated state is written but not read at this endpoint, so its
+words are not counted. The report lists relative policy
+paths, content identities, repeated reads, unique whole-file whitespace word
+counts, fixture identities and separate fixture and combined totals. Distinct
+state revisions count separately; repeated reads of the same source count once.
+Writing state is not a read. Unchanged harness overhead and completed pre-entry
+ticket pickup are excluded from both sides.
+
+Run `bash _tests/run_workflow_continuation_tests.sh` without Git history for the
+candidate route and indirect-load mutation. Run the same command with
+`--compare-baseline` for the offline immutable baseline comparison. A missing
+baseline commit blocks comparison; there is no fetch or fallback. The fixtures
+and their counts are identical on both sides.
+
 Run these acceptance scenarios separately in each available Claude Code,
 OpenCode and Codex runtime. They were not run as part of the automated suite.
 Policy delivery through installer fixtures is not observed context reduction or
@@ -213,7 +243,15 @@ unverified. Do not add runtime wrappers or configuration to make a test possible
      reference or distinct error/unavailable/deferred/no-op outcome and next move.
    - Failure: a new maintenance ledger or transcript dump is created, satisfied
      labels substitute for evidence, or approval, review, TDD, debugging,
-     verification, wave barriers, ownership or clean-up gates are bypassed.
+      verification, wave barriers, ownership or clean-up gates are bypassed.
+10. Leave an accepted native request pending, then separately make an installed
+    maintenance or recovery procedure unavailable.
+    - Expected evidence: pending acceptance cannot advance the transition, even
+      with permission for unreduced continuation. A missing procedure blocks
+      its dependent action without a checkout fallback or a native-control error
+      classification. Demonstrably independent eligible work remains eligible.
+    - Failure: request acceptance is treated as completion, or an unavailable
+      installed procedure is bypassed.
 
 ## Conversational research and planning
 

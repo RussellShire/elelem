@@ -181,14 +181,11 @@ workers return through `subagent-driven-development`, which validates their
 reports and checks before its coordinator handoff. Preserve existing
 coordinator-owned dispatch paths. Never invoke a coordinator recursively or
 create another owner for the same workflow. A phase's instruction to stop after
-handoff ends that phase procedure only; the coordinator then resumes the
-workflow. On cross-session resumption, validate the existing state and evidence.
-Before retrying interrupted work that may have caused an external side effect,
-determine from available evidence whether the side effect actually occurred. If
-its outcome is unknown or repeating would be unsafe, pause and surface the
-uncertainty rather than duplicate the action. Reuse still-valid work, and
-continue at the next required action without repeating satisfied phases or
-routine prompts.
+handoff ends that phase procedure only; the coordinator then resumes the workflow.
+
+On cross-session resumption or interrupted work, use `{{READ_FILE_TOOL}}` to read
+`../_shared/workflow-recovery.md` relative to this loaded coordinator before the
+affected action.
 
 ### Native context maintenance
 
@@ -207,32 +204,15 @@ Record `deferred` while active tasks or callbacks, uncertain external side
 effects or unsettled inputs make reduction unsafe. Resolve those safety
 conditions before maintenance or dependent actions; only safe independent work
 may continue. Record `no-op` when there is no meaningful history to discard;
-this is not a failure and needs no manual fallback.
+this is not a failure and needs no manual fallback. For `no-op` or `deferred`,
+do not load context-maintenance.
 
-Before reduction, require the recoverability checkpoint in
-`../_shared/workflow-artifacts.md` and valid original provenance under
-`../_shared/phase-evidence.md`. Automatic compaction requires an existing safe
-native control for the known current session, authorised access and observable
-completion. External SDK/API documentation alone does not establish live
-capability. No improvised shell/API self-calls, guessed session IDs or second
-session owner. Reuse capability checks only under the unchanged-harness rule in
-`../_shared/subagent-dispatch.md`.
+When eligible compaction needs assessment or action, use `{{READ_FILE_TOOL}}` to
+read `./context-maintenance.md` relative to this loaded coordinator.
 
-When safe and supported, request native compaction automatically. Request
-acceptance is not completion. Await the native completion signal, then reload
-only relevant current state and validate ownership, revision, approval and
-evidence under the shared resume contract. Record the observed result and
-continue at the next required action without routine prompts, preserving all
-workflow gates. Completion and measured reduction remain separate evidence.
-
-On error or unavailable native control, preserve the checkpoint, pause the
-dependent transition, explain the cause and offer native manual compaction. Do
-not blindly retry, silently downgrade or claim reduction. Manual recovery
-requires observable completion where available and normal state validation. If
-reduction cannot be established, label it unverified and require explicit
-authorisation for unreduced continuation. Fallback permission does not skip
-other gates. Record the outcome and provenance in the existing phase entry as
-specified by `../_shared/phase-evidence.md`.
+A missing or inaccessible procedure blocks the dependent action. Do not use a
+checkout or memory fallback. This is not a native-control failure; preserve
+eligible independent work under the existing containment rules.
 
 Before consuming a wave schedule or readiness-review skip, load and apply
 `../_shared/wave-readiness.md`. Wave planning finishes before dispatch. By

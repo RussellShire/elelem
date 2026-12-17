@@ -16,6 +16,8 @@ passed=0
 failed=0
 workflow_files=(
   "skills/workflow-coordinator/SKILL.md"
+  "skills/workflow-coordinator/context-maintenance.md"
+  "skills/_shared/workflow-recovery.md"
   "skills/research/SKILL.md"
   "skills/brainstorming/SKILL.md"
   "skills/work-on-ticket/SKILL.md"
@@ -973,6 +975,32 @@ test_test_pruning_helper_installs_and_skill_links_resolve() {
     done
   done
   (( unresolved == 0 ))
+}
+
+test_installed_context_procedure_links_resolve() {
+  local harness root caller link missing
+  local routes=(
+    'workflow-coordinator/SKILL.md|./context-maintenance.md'
+    'workflow-coordinator/SKILL.md|../_shared/workflow-recovery.md'
+    '_shared/workflow-artifacts.md|./workflow-recovery.md'
+    '_shared/workflow-artifacts.md|../workflow-coordinator/context-maintenance.md'
+    'workflow-coordinator/context-maintenance.md|../_shared/workflow-recovery.md'
+    'workflow-coordinator/context-maintenance.md|../_shared/subagent-dispatch.md'
+    '_shared/workflow-recovery.md|./task-briefs.md'
+  )
+  for harness in claude opencode codex; do
+    root="$TEST_TMP/$harness/skills"
+    missing=0
+    for route in "${routes[@]}"; do
+      IFS='|' read -r caller link <<< "$route"
+      if [[ ! -f "$root/$caller" ]] || ! grep -Fq "\`$link\`" "$root/$caller" ||
+         [[ ! -f "$root/$(dirname "$caller")/$link" ]]; then
+        _fail "${harness}_installed_context_route" "installed $caller does not resolve $link"
+        missing=1
+      fi
+    done
+    (( missing != 0 )) || _pass "${harness}_installed_context_routes"
+  done
 }
 
 test_stale_workflow_lifecycle_instructions_are_absent() {
@@ -2646,6 +2674,7 @@ test_codex_testing_rule_rejects_canonical_section_outside_managed_block
 test_codex_testing_rule_rejects_canonical_section_in_other_rule
 test_codex_testing_rule_rejects_missing_canonical_section
 test_test_pruning_contract_is_documented
+test_installed_context_procedure_links_resolve
 test_auditor_policy_categories_and_decisions_are_explicit
 test_auditor_rule_discovery_freezes_complete_harness_sources
 test_auditor_inventory_merge_recovery_and_dependency_invalidation

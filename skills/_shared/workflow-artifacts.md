@@ -87,34 +87,11 @@ prompts. A phase's
 
 ### Context-reduction checkpoint
 
-Before requesting native compaction, persist only the authorised current
-revision, original evidence and permission references, next action and ownership
-in the existing workflow state, subject to the blueprint persistence rules above.
-Retain the immutable baseline, accepted checkpoints, exact-source skips, pending
-questions, blockers and unaccepted task status. This recoverability checkpoint
-is not task acceptance or a new approval.
+For compaction, use `{{READ_FILE_TOOL}}` to read
+`../workflow-coordinator/context-maintenance.md` relative to this loaded artefact
+procedure. If unavailable, block the affected action; do not fall back.
 
-Missing recoverable decisions, draft proposals or evidence blocks destructive
-reduction. Blueprint drafts and approved content awaiting permitted canonical
-persistence remain in conversation, with exact revision, source identity and
-original review and approval provenance as applicable. Defer compaction if that
-exact content and provenance cannot remain recoverable without prohibited writes;
-external staging, including combined documents, is not an alternative. Preserve
-other draft content through accessible original sources or authorised staging
-before it can be lost. Never persist an unapproved design into `plan.md`. Never
-persist an unapproved blueprint into `blueprint.md`. Missing exact blueprint
-content or required review or approval evidence blocks dependent work; never
-reconstruct an allegedly approved revision. A summary is not a substitute for
-exact content, permission or procedure provenance. Follow `./phase-evidence.md`
-for the concise maintenance record; do not create another ledger, transcript
-dump or per-phase artefact family.
-
-Respect Plan-mode restrictions and authorised staging permissions for
-non-blueprint artefacts. Do not trigger reduction requiring unauthorised recovery
-writes. After native or manual completion, reload only the state needed for the
-next action and apply the normal resume validation below, including ownership,
-revision, approval, baseline/checkpoints and evidence validity. Do not repeat
-valid completed work.
+### Task and wave status
 
 Task statuses use `queued`, `running`, `review`, `verified`, `integrated`,
 `accepted-unverified`, `blocked` or `skipped`. `integrated` requires task review,
@@ -166,20 +143,12 @@ identify actual evidence; do not invent commits or other Git references for
 uncommitted work. Preserve enough file-backed content or references to
 reproduce the expected state.
 
-On resume, compare current contents with the original baseline plus checkpoints.
-Check changes from running or returned but not yet accepted tasks separately
-against their allowed writes and recorded starting contents. Such changes are
-not automatically accepted just because a task returned. Preserve user changes
-and pre-existing dirty paths. If a changed path cannot safely be attributed to
-an accepted task, user change, or recorded baseline, stop and ask rather than
-overwriting, accepting, or discarding it.
-
-On selection resume, load the nested selection record from `task-briefs.md`.
-Validate applicable consent and fresh route checks for historical pins,
-including fallback records; a legacy pin is not evidence of consent. Preserve
-the pin when checks show the route and constraints are unchanged. Material
-target, variant, required-effort, selector-route or task-scope drift pauses only
-the affected work for renewed preflight and authorisation.
+On resume, when reconstructing interrupted or cross-session state, use
+`{{READ_FILE_TOOL}}` to read `./workflow-recovery.md` relative to this loaded
+artefact procedure before the affected action. An ordinary in-session handoff
+and fresh approval validation do not require this recovery read. A missing or
+inaccessible procedure blocks the affected action; use no checkout or memory
+fallback.
 
 Do not invalidate approved work merely because an approved task changed files.
 Only unexpected changes or changes that invalidate recorded assumptions require
